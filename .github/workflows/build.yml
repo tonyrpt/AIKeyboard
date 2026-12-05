@@ -19,19 +19,25 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Build iOS application
+      - name: Build for iPhone
         run: |
           xcodebuild \
             -project AIKeyboard.xcodeproj \
             -scheme AIKeyboard \
             -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Upload build
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Debug-iphoneos/AIKeyboard.app Payload/
+          zip -qry AIKeyboard.ipa Payload
+
+      - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: AIKeyboard
-          path: build/Build/Products/Debug-iphonesimulator/
+          name: AIKeyboard-iPhone
+          path: AIKeyboard.ipa
