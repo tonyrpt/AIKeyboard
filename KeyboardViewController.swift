@@ -3,17 +3,30 @@ import UIKit
 
 class KeyboardViewController: UIInputViewController {
 
-    var responses = [
-        "Yes, what time works for you?",
-        "Let me check my schedule.",
-        "Unfortunately, I'm busy tomorrow."
-    ]
+    struct AIMessage: Codable {
+        let message: String
+        let translation: String?
+        let responses: [String]
+    }
 
-    var responseButtons: [UIButton] = []
-    let statusLabel = UILabel()
+    private var responses: [String] = []
+    private var responseButtons: [UIButton] = []
+
+    private let statusLabel = UILabel()
+    private let messageLabel = UILabel()
+    private let translationLabel = UILabel()
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        setupKeyboard()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        loadResponses()
+    }
+
+    private func setupKeyboard() {
 
         view.backgroundColor = .systemGroupedBackground
 
@@ -25,39 +38,67 @@ class KeyboardViewController: UIInputViewController {
         let title = UILabel()
         title.text = "AI Reply Keyboard"
         title.textAlignment = .center
-        title.font = .boldSystemFont(ofSize: 16)
+        title.font = .boldSystemFont(ofSize: 17)
         stack.addArrangedSubview(title)
 
-        let loadButton = UIButton(type: .system)
-        loadButton.setTitle("Load AI Responses", for: .normal)
-        loadButton.backgroundColor = .systemBlue
-        loadButton.setTitleColor(.white, for: .normal)
-        loadButton.layer.cornerRadius = 8
-        loadButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        let refreshButton = UIButton(type: .system)
+        refreshButton.setTitle(
+            "↻ Refresh AI Responses",
+            for: .normal
+        )
+        refreshButton.backgroundColor = .systemBlue
+        refreshButton.setTitleColor(.white, for: .normal)
+        refreshButton.layer.cornerRadius = 10
+        refreshButton.heightAnchor.constraint(
+            equalToConstant: 40
+        ).isActive = true
 
-        loadButton.addTarget(
+        refreshButton.addTarget(
             self,
             action: #selector(loadResponses),
             for: .touchUpInside
         )
 
-        stack.addArrangedSubview(loadButton)
+        stack.addArrangedSubview(refreshButton)
 
-        statusLabel.text = "Ready to load responses"
-        statusLabel.font = .systemFont(ofSize: 11)
+        statusLabel.text = "Waiting for AI responses..."
+        statusLabel.font = .systemFont(ofSize: 12)
         statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 0
         stack.addArrangedSubview(statusLabel)
 
-        for response in responses {
+        messageLabel.font = .systemFont(ofSize: 14)
+        messageLabel.numberOfLines = 0
+        messageLabel.textColor = .label
+        messageLabel.isHidden = true
+        stack.addArrangedSubview(messageLabel)
+
+        translationLabel.font = .systemFont(ofSize: 14)
+        translationLabel.numberOfLines = 0
+        translationLabel.textColor = .systemBlue
+        translationLabel.isHidden = true
+        stack.addArrangedSubview(translationLabel)
+
+        for _ in 0..<3 {
+
             let button = UIButton(type: .system)
-            button.setTitle(response, for: .normal)
-            button.titleLabel?.numberOfLines = 2
-            button.titleLabel?.font = .systemFont(ofSize: 14)
+
+            button.titleLabel?.font = .systemFont(
+                ofSize: 14,
+                weight: .medium
+            )
+
+            button.titleLabel?.numberOfLines = 3
             button.titleLabel?.textAlignment = .center
+            button.titleLabel?.lineBreakMode = .byWordWrapping
             button.backgroundColor = .secondarySystemGroupedBackground
-            button.layer.cornerRadius = 8
-            button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            button.layer.cornerRadius = 10
+
+            let buttonHeight = button.heightAnchor.constraint(
+                equalToConstant: 58
+            )
+            buttonHeight.priority = .defaultHigh
+            buttonHeight.isActive = true
 
             button.addTarget(
                 self,
@@ -65,64 +106,204 @@ class KeyboardViewController: UIInputViewController {
                 for: .touchUpInside
             )
 
+            button.isHidden = true
             responseButtons.append(button)
             stack.addArrangedSubview(button)
         }
 
+        let controls = UIStackView()
+        controls.axis = .horizontal
+        controls.distribution = .fillEqually
+
         let globe = UIButton(type: .system)
         globe.setTitle("🌐 Switch Keyboard", for: .normal)
+
         globe.addTarget(
             self,
             action: #selector(advanceToNextInputMode),
             for: .touchUpInside
         )
 
-        stack.addArrangedSubview(globe)
-        view.addSubview(stack)
+        let deleteButton = UIButton(type: .system)
+        deleteButton.setTitle("⌫ Delete", for: .normal)
+
+        deleteButton.addTarget(
+            self,
+            action: #selector(deleteCharacter),
+            for: .touchUpInside
+        )
+
+        controls.addArrangedSubview(globe)
+        controls.addArrangedSubview(deleteButton)
+        stack.addArrangedSubview(controls)
+
+        let scrollView = UIScrollView()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+
+        view.addSubview(scrollView)
+        scrollView.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor)
+
+            scrollView.topAnchor.constraint(
+                equalTo: view.topAnchor
+            ),
+
+            scrollView.bottomAnchor.constraint(
+                equalTo: view.bottomAnchor
+            ),
+
+            scrollView.leadingAnchor.constraint(
+                equalTo: view.leadingAnchor
+            ),
+
+            scrollView.trailingAnchor.constraint(
+                equalTo: view.trailingAnchor
+            ),
+
+            stack.topAnchor.constraint(
+                equalTo: scrollView.contentLayoutGuide.topAnchor,
+                constant: 8
+            ),
+
+            stack.bottomAnchor.constraint(
+                equalTo: scrollView.contentLayoutGuide.bottomAnchor,
+                constant: -8
+            ),
+
+            stack.leadingAnchor.constraint(
+                equalTo: scrollView.contentLayoutGuide.leadingAnchor,
+                constant: 12
+            ),
+
+            stack.trailingAnchor.constraint(
+                equalTo: scrollView.contentLayoutGuide.trailingAnchor,
+                constant: -12
+            ),
+
+            stack.widthAnchor.constraint(
+                equalTo: scrollView.frameLayoutGuide.widthAnchor,
+                constant: -24
+            )
         ])
 
-        let height = view.heightAnchor.constraint(equalToConstant: 310)
+        let height = view.heightAnchor.constraint(
+            equalToConstant: 400
+        )
+
         height.priority = .defaultHigh
         height.isActive = true
     }
 
-    @objc func loadResponses() {
+    @objc private func loadResponses() {
 
         guard hasFullAccess else {
-            statusLabel.text = "Enable Allow Full Access in Settings."
+            showError("Enable Allow Full Access in Settings.")
             return
         }
 
-        guard let clipboard = UIPasteboard.general.string else {
-            statusLabel.text = "No clipboard text found."
+        guard let clipboard = UIPasteboard.general.string,
+              !clipboard.isEmpty else {
+            showError("No clipboard content found.")
             return
         }
 
-        guard let data = clipboard.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode([String].self, from: data),
-              decoded.count == 3 else {
-            statusLabel.text = "Clipboard does not contain three valid responses."
+        let cleaned = clipboard
+            .replacingOccurrences(of: "```json", with: "")
+            .replacingOccurrences(of: "```", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard let data = cleaned.data(using: .utf8) else {
+            showError("Unable to read clipboard.")
             return
         }
 
-        responses = decoded
+        if let decoded = try? JSONDecoder().decode(
+            AIMessage.self,
+            from: data
+        ), decoded.responses.count == 3 {
 
-        for (index, button) in responseButtons.enumerated() {
-            button.setTitle(responses[index], for: .normal)
+            responses = decoded.responses
+
+            messageLabel.text = "Responding to: \(decoded.message)"
+            messageLabel.isHidden = false
+
+            if let translation = decoded.translation,
+               !translation.isEmpty {
+
+                translationLabel.text =
+                    "English translation: \(translation)"
+
+                translationLabel.isHidden = false
+
+            } else {
+                translationLabel.isHidden = true
+            }
+
+            statusLabel.text = "✓ AI responses loaded"
+
+        } else if let decoded = try? JSONDecoder().decode(
+            [String].self,
+            from: data
+        ), decoded.count == 3 {
+
+            responses = decoded
+            messageLabel.isHidden = true
+            translationLabel.isHidden = true
+
+            statusLabel.text = "Responses loaded — no original message included."
+
+        } else {
+
+            showError("No valid AI responses on clipboard.")
+            return
         }
 
-        statusLabel.text = "AI responses loaded!"
+        updateButtons()
+        statusLabel.textColor = .systemGreen
     }
 
-    @objc func insertResponse(_ sender: UIButton) {
-        if let response = sender.currentTitle {
-            textDocumentProxy.insertText(response)
+    private func updateButtons() {
+
+        for (index, button) in responseButtons.enumerated() {
+
+            if index < responses.count {
+
+                button.setTitle(
+                    responses[index],
+                    for: .normal
+                )
+
+                button.isHidden = false
+
+            } else {
+                button.isHidden = true
+            }
         }
+    }
+
+    private func showError(_ message: String) {
+
+        responses = []
+        messageLabel.isHidden = true
+        translationLabel.isHidden = true
+
+        updateButtons()
+
+        statusLabel.text = message
+        statusLabel.textColor = .systemOrange
+    }
+
+    @objc private func insertResponse(_ sender: UIButton) {
+
+        guard let response = sender.currentTitle else {
+            return
+        }
+
+        textDocumentProxy.insertText(response)
+    }
+
+    @objc private func deleteCharacter() {
+        textDocumentProxy.deleteBackward()
     }
 }
