@@ -29,6 +29,7 @@ jobs:
 
       - name: Build for iPhone
         run: |
+          set -o pipefail
           xcodebuild \
             -project AIKeyboard.xcodeproj \
             -scheme AIKeyboard \
@@ -36,7 +37,15 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
-            build
+            build 2>&1 | awk '
+              { print }
+              /error:/ {
+                message = $0
+                gsub(/%/, "%25", message)
+                gsub(/\r/, "%0D", message)
+                print "::error::" message
+              }
+            '
 
       - name: Package IPA
         run: |
