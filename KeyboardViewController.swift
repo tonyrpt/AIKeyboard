@@ -232,7 +232,7 @@ class KeyboardViewController: UIInputViewController {
 
         showError("Importing text…")
         provider.loadObject(ofClass: NSString.self) { [weak self] value, error in
-            let text = value.map { $0 as String }
+            let text = (value as? NSString).map { $0 as String }
             let errorMessage = error?.localizedDescription
             Task { @MainActor in
                 guard let self, self.pasteRequestID == requestID else { return }
