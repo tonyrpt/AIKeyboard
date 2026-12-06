@@ -18,6 +18,7 @@ targets:
     platform: iOS
     sources:
       - AIKeyboardApp.swift
+      - FoundationModelsDiagnostic.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aireply.app
@@ -33,6 +34,7 @@ targets:
     platform: iOS
     sources:
       - KeyboardViewController.swift
+      - FoundationModelsDiagnostic.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aireply.app.keyboard

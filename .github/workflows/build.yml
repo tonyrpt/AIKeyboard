@@ -3,11 +3,15 @@ name: Build AI Keyboard
 
 on:
   workflow_dispatch:
+  push:
+    branches: [native-ai-phase1]
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
 
     steps:
       - name: Checkout source code
@@ -17,7 +21,11 @@ jobs:
         run: brew install xcodegen
 
       - name: Generate Xcode project
-        run: xcodegen generate
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcodegen --version
+          xcodegen generate
 
       - name: Build for iPhone
         run: |
@@ -34,7 +42,9 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Debug-iphoneos/AIKeyboard.app Payload/
+          test -f Payload/AIKeyboard.app/PlugIns/AIKeyboardExtension.appex/Info.plist
           zip -qry AIKeyboard.ipa Payload
+          unzip -tq AIKeyboard.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
