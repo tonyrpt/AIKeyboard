@@ -1,0 +1,51 @@
+import Foundation
+
+@main
+struct CaptureInboxChecks {
+    @MainActor
+    static func main() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let inbox = CaptureInbox(directory: directory)
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+        try inbox.capture(text: "See you soon", senderName: "Sam", senderAddress: "+1 (555) 0100",
+                          route: .senderFilter, now: start)
+        try inbox.capture(text: "See you soon", senderName: nil, senderAddress: "+1 555 0100",
+                          route: .spaceFilter, now: start.addingTimeInterval(1))
+        let paired = try inbox.recent(now: start.addingTimeInterval(1))
+        precondition(paired.count == 1 && paired[0].routes == [.senderFilter, .spaceFilter])
+        precondition(paired[0].senderLabel == "Sam")
+
+        try inbox.capture(text: "See you soon", senderName: "Sam", senderAddress: nil,
+                          route: .senderFilter, now: start.addingTimeInterval(2))
+        try inbox.capture(text: "See you soon", senderName: "Pat", senderAddress: nil,
+                          route: .spaceFilter, now: start.addingTimeInterval(3))
+        let distinct = try inbox.recent(now: start.addingTimeInterval(3))
+        precondition(distinct.count == 3)
+
+        try inbox.clear()
+        try inbox.capture(text: "Yes indeed", senderName: nil, senderAddress: nil,
+                          route: .spaceFilter, now: start)
+        try inbox.capture(text: "Yes indeed", senderName: "Sam", senderAddress: nil,
+                          route: .senderFilter, now: start.addingTimeInterval(1))
+        let enriched = try inbox.recent(now: start.addingTimeInterval(1))
+        precondition(enriched.count == 1 && enriched[0].senderLabel == "Sam")
+
+        for index in 0...CaptureInbox.limit {
+            try inbox.capture(text: index == CaptureInbox.limit ? "👍" : "Capture \(index)",
+                              senderName: nil, senderAddress: nil, route: .senderFilter, now: start)
+        }
+        let bounded = try inbox.recent(now: start)
+        precondition(bounded.count == CaptureInbox.limit && bounded.first?.text == "👍")
+        try inbox.prune(now: start.addingTimeInterval(CaptureInbox.retention))
+        let expired = try inbox.recent(now: start)
+        precondition(expired.isEmpty)
+
+        try inbox.capture(text: "Yes", senderName: nil, senderAddress: nil, route: .senderFilter, now: start)
+        try inbox.clear()
+        let cleared = try inbox.recent(now: start)
+        precondition(cleared.isEmpty)
+        print("Capture inbox checks passed.")
+    }
+}

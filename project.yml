@@ -19,9 +19,12 @@ targets:
     sources:
       - AIKeyboardApp.swift
       - FoundationModelsDiagnostic.swift
+      - CaptureInbox.swift
+      - CaptureIncomingMessageIntent.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aireply.app
+        CODE_SIGN_ENTITLEMENTS: CaptureInbox.entitlements
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         TARGETED_DEVICE_FAMILY: "1"
@@ -36,9 +39,11 @@ targets:
       - KeyboardViewController.swift
       - FoundationModelsDiagnostic.swift
       - IncomingReplyService.swift
+      - CaptureInbox.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aireply.app.keyboard
+        CODE_SIGN_ENTITLEMENTS: CaptureInbox.entitlements
         INFOPLIST_FILE: KeyboardInfo.plist
         GENERATE_INFOPLIST_FILE: YES
         APPLICATION_EXTENSION_API_ONLY: YES

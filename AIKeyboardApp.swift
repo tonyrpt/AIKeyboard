@@ -34,11 +34,69 @@ struct ContentView: View {
                     TextField("Keyboard test field", text: $keyboardTestField)
                 }
 
+                NavigationLink("Automatic Context") {
+                    CaptureSetupView()
+                }
+
                 NavigationLink("Diagnostics") {
                     DiagnosticsView()
                 }
             }
             .navigationTitle("AI Reply Keyboard")
+        }
+    }
+}
+
+private struct CaptureSetupView: View {
+    @State private var status = ""
+    @State private var confirmingClear = false
+
+    var body: some View {
+        Form {
+            Section("Private Inbox") {
+                Text(status)
+                Button("Check Inbox", action: refresh)
+                Button("Write Test Message") {
+                    update {
+                        try $0.capture(text: "Are we still meeting at noon?", senderName: "Test Sender",
+                                       senderAddress: nil, route: .senderFilter)
+                    }
+                }
+                Button("Clear Captured Messages", role: .destructive) {
+                    confirmingClear = true
+                }
+                Text("The keyboard ignores messages older than 15 minutes. The app removes expired entries when it checks the inbox or captures a new message. Up to 12 messages are kept locally.")
+                    .font(.footnote)
+            }
+            Section("Shortcuts Setup") {
+                Text("In Shortcuts, create a Message automation and choose Run Immediately. Add AI Reply Keyboard’s Capture Incoming Message action.")
+                Text("For selected contacts, set Sender, leave Message Contains unset, and choose Sender Filter in the action.")
+                Text("For broader coverage, leave Sender unset, enter one space in Message Contains, and choose Single-Space Filter in the action.")
+                Text("For both rules, set Message Text to the incoming message content from Shortcut Input. Map Sender Name and Sender Address only when Shortcuts supplies those values.")
+            }
+            Section("Keyboard") {
+                Text("Open AI Reply Keyboard and choose the intended message under Recent Messages. The inbox is shared locally with the keyboard. The app cannot determine which chat is open.")
+            }
+        }
+        .navigationTitle("Automatic Context")
+        .onAppear(perform: refresh)
+        .confirmationDialog("Clear captured messages?", isPresented: $confirmingClear, titleVisibility: .visible) {
+            Button("Clear Captured Messages", role: .destructive) { update { try $0.clear() } }
+        }
+    }
+
+    private func refresh() {
+        update { try $0.prune() }
+    }
+
+    private func update(_ operation: (CaptureInbox) throws -> Void) {
+        do {
+            let inbox = try CaptureInbox()
+            try operation(inbox)
+            let count = try inbox.recent().count
+            status = "Shared inbox available in the app · \(count) recent."
+        } catch {
+            status = "Inbox check failed. \(error.localizedDescription)"
         }
     }
 }

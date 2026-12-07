@@ -14,12 +14,17 @@ final class KeyboardViewController: UIInputViewController {
         let text: String
         let document: UUID
         let replacesSelection: Bool
+        let capturedSender: String?
     }
 
     private let mainPanel = UIStackView()
     private let diagnosticsPanel = UIStackView()
     private let scroll = UIScrollView()
     private let messagePanel = UIStackView()
+    private let inboxPanel = UIStackView()
+    private let inboxRows = UIStackView()
+    private let inboxStatus = UILabel()
+    private let capturedSenderLabel = UILabel()
     private let messageLabel = UILabel()
     private let translationLabel = UILabel()
     private let statusLabel = UILabel()
@@ -52,11 +57,14 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         updateAccessLabel()
+        refreshInbox()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         clearMessage()
+        removeInboxRows()
+        inboxStatus.text = nil
         showDiagnostics(false)
     }
 
@@ -112,9 +120,11 @@ final class KeyboardViewController: UIInputViewController {
         configureLabel(messageTitle, style: .caption1)
         messageTitle.textColor = .secondaryLabel
         messageTitle.text = "Responding to"
+        configureLabel(capturedSenderLabel, style: .caption1)
+        capturedSenderLabel.textColor = .secondaryLabel
         configureStack(messagePanel)
         messagePanel.spacing = 4
-        for item in [messageTitle, messageLabel, translationLabel] {
+        for item in [messageTitle, capturedSenderLabel, messageLabel, translationLabel] {
             messagePanel.addArrangedSubview(item)
         }
 
@@ -140,7 +150,22 @@ final class KeyboardViewController: UIInputViewController {
         statusRow.addArrangedSubview(statusLabel)
 
         configureStack(mainPanel)
-        for item in [importRow, messagePanel, actions, statusRow] {
+        configureStack(inboxPanel)
+        configureStack(inboxRows)
+        inboxRows.spacing = 4
+        let refresh = iconButton("arrow.clockwise", label: "Refresh recent messages")
+        refresh.addTarget(self, action: #selector(refreshInbox), for: .touchUpInside)
+        let inboxTitle = UILabel()
+        configureLabel(inboxTitle, style: .headline)
+        inboxTitle.text = "Recent Messages"
+        let inboxHeader = UIStackView(arrangedSubviews: [inboxTitle, refresh])
+        inboxHeader.alignment = .center
+        configureLabel(inboxStatus, style: .footnote)
+        inboxStatus.textColor = .secondaryLabel
+        for item in [inboxHeader, inboxStatus, inboxRows] {
+            inboxPanel.addArrangedSubview(item)
+        }
+        for item in [importRow, inboxPanel, messagePanel, actions, statusRow] {
             mainPanel.addArrangedSubview(item)
         }
         for index in 0..<3 {
@@ -191,6 +216,57 @@ final class KeyboardViewController: UIInputViewController {
         clearMessage()
     }
 
+    @objc private func refreshInbox() {
+        removeInboxRows()
+        do {
+            let messages = try CaptureInbox().recent()
+            inboxStatus.text = messages.isEmpty
+                ? "No recent captures. Set up the Shortcuts automations in the companion app."
+                : "Choose the message you want to answer."
+            for message in messages {
+                let button = UIButton(type: .system)
+                var style = UIButton.Configuration.tinted()
+                style.title = message.senderLabel
+                let preview = String(message.text.prefix(100))
+                    .components(separatedBy: .newlines).joined(separator: " ")
+                style.subtitle = message.text.count > 100 ? preview + "…" : preview
+                style.titleAlignment = .leading
+                style.subtitleLineBreakMode = .byTruncatingTail
+                style.image = UIImage(systemName: "chevron.right")
+                style.imagePlacement = .trailing
+                style.imagePadding = 8
+                button.configuration = style
+                button.contentHorizontalAlignment = .fill
+                let id = message.id
+                button.addAction(UIAction { [weak self] _ in self?.chooseCapture(id) }, for: .touchUpInside)
+                inboxRows.addArrangedSubview(button)
+            }
+        } catch {
+            inboxStatus.text = "Inbox unavailable. Check Automatic Context in the companion app."
+        }
+    }
+
+    private func removeInboxRows() {
+        for row in inboxRows.arrangedSubviews {
+            row.removeFromSuperview()
+        }
+    }
+
+    private func chooseCapture(_ id: UUID) {
+        do {
+            guard let item = try CaptureInbox().recent().first(where: { $0.id == id }) else {
+                refreshInbox()
+                setStatus("That message expired or was cleared. Choose another capture.", error: true)
+                return
+            }
+            importMessage(item.text, document: textDocumentProxy.documentIdentifier,
+                          replacesSelection: false, capturedSender: item.senderLabel)
+        } catch {
+            refreshInbox()
+            setStatus("The capture could not be opened.", error: true)
+        }
+    }
+
     override func paste(itemProviders: [NSItemProvider]) {
         guard diagnosticsPanel.isHidden else { return }
         clearMessage()
@@ -227,7 +303,7 @@ final class KeyboardViewController: UIInputViewController {
         importMessage(selection, document: textDocumentProxy.documentIdentifier, replacesSelection: true)
     }
 
-    private func importMessage(_ text: String, document: UUID, replacesSelection: Bool) {
+    private func importMessage(_ text: String, document: UUID, replacesSelection: Bool, capturedSender: String? = nil) {
         clearMessage()
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             setStatus("The imported message is empty.", error: true)
@@ -239,9 +315,17 @@ final class KeyboardViewController: UIInputViewController {
         }
 
         activeDocument = document
-        input = Input(text: text, document: document, replacesSelection: replacesSelection)
+        input = Input(text: text, document: document, replacesSelection: replacesSelection, capturedSender: capturedSender)
         messageLabel.text = text
+        capturedSenderLabel.text = capturedSender.map { "From: \($0)" }
+        capturedSenderLabel.isHidden = capturedSender == nil
         messagePanel.isHidden = false
+        inboxPanel.isHidden = true
+
+        if capturedSender != nil {
+            startNativeReplies()
+            return
+        }
 
         let legacyData = Data(unfenced(text).utf8)
         if let legacy = try? JSONDecoder().decode(LegacyMessage.self, from: legacyData),
@@ -254,11 +338,15 @@ final class KeyboardViewController: UIInputViewController {
             messagePanel.isHidden = true
             showLegacyReplies(legacy)
         } else {
-            regenerateButton.isHidden = false
-            toneButton.isHidden = false
-            clearButton.isHidden = false
-            regenerate()
+            startNativeReplies()
         }
+    }
+
+    private func startNativeReplies() {
+        regenerateButton.isHidden = false
+        toneButton.isHidden = false
+        clearButton.isHidden = false
+        regenerate()
     }
 
     private func showLegacyReplies(_ strings: [String]) {
@@ -301,7 +389,15 @@ final class KeyboardViewController: UIInputViewController {
             var translationIssue: String?
             var translatedMessage: String?
             do {
-                let language = try IncomingReplyService.detectLanguage(in: input.text)
+                let language: NLLanguage
+                let languageNote: String?
+                do {
+                    language = try IncomingReplyService.detectLanguage(in: input.text)
+                    languageNote = nil
+                } catch IncomingReplyService.ReplyError.unknownLanguage where input.capturedSender != nil {
+                    language = .english
+                    languageNote = "Language unclear. Replies are in English."
+                }
                 let source = Locale.Language(identifier: language.rawValue)
                 let languageName = Locale.current.localizedString(forIdentifier: language.rawValue) ?? language.rawValue
                 let translator = language == .english ? nil : IncomingReplyService.translationSession(from: source)
@@ -346,7 +442,7 @@ final class KeyboardViewController: UIInputViewController {
                 let insertHint = input.replacesSelection
                     ? "Tap a reply to replace the selected text."
                     : "Tap a reply to insert it."
-                self.setStatus([translationIssue, insertHint].compactMap { $0 }.joined(separator: " "))
+                self.setStatus([languageNote, translationIssue, insertHint].compactMap { $0 }.joined(separator: " "))
             } catch {
                 guard let self, self.isCurrent(id, document: input.document) else { return }
                 self.task = nil
@@ -404,7 +500,9 @@ final class KeyboardViewController: UIInputViewController {
         input = nil
         replies = []
         previousReplies = []
+        inboxPanel.isHidden = false
         messageLabel.text = nil
+        capturedSenderLabel.text = nil
         messagePanel.isHidden = true
         translationLabel.text = nil
         translationLabel.isHidden = true

@@ -4,7 +4,7 @@ name: Build AI Keyboard
 on:
   workflow_dispatch:
   push:
-    branches: [native-ai-phase2]
+    branches: [automatic-context-spike]
 
 jobs:
   build:
@@ -19,6 +19,11 @@ jobs:
 
       - name: Install XcodeGen
         run: brew install xcodegen
+
+      - name: Test capture inbox
+        run: |
+          swiftc -swift-version 5 CaptureInbox.swift Tests/CaptureInboxChecks.swift -o "$RUNNER_TEMP/inbox-checks"
+          "$RUNNER_TEMP/inbox-checks"
 
       - name: Generate Xcode project
         run: |
@@ -47,17 +52,28 @@ jobs:
               }
             '
 
-      - name: Package IPA
+      - name: Package IPA with requested entitlement metadata
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Debug-iphoneos/AIKeyboard.app Payload/
-          test -f Payload/AIKeyboard.app/PlugIns/AIKeyboardExtension.appex/Info.plist
+          app=Payload/AIKeyboard.app
+          keyboard="$app/PlugIns/AIKeyboardExtension.appex"
+          test -f "$keyboard/Info.plist"
+          test -d "$app/Metadata.appintents"
+          # Ad-hoc signatures carry the requested capability to the re-signing step.
+          # Device installation still requires valid Apple profiles for both targets.
+          for bundle in "$keyboard" "$app"; do
+            codesign --force --sign - --generate-entitlement-der --entitlements CaptureInbox.entitlements "$bundle"
+            codesign -d --entitlements :- "$bundle" > "$RUNNER_TEMP/capture-entitlements.plist"
+            /usr/libexec/PlistBuddy -c 'Print :com.apple.security.application-groups:0' \
+              "$RUNNER_TEMP/capture-entitlements.plist" | grep -Fx group.com.aireply.app.automatic-context
+          done
           mkdir -p artifact
-          zip -qry artifact/AIKeyboard-Phase2.ipa Payload
-          unzip -tq artifact/AIKeyboard-Phase2.ipa
+          zip -qry artifact/AIKeyboard-AutomaticContext.ipa Payload
+          unzip -tq artifact/AIKeyboard-AutomaticContext.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: AIKeyboard-Phase2-iPhone
-          path: artifact/AIKeyboard-Phase2.ipa
+          name: AIKeyboard-AutomaticContext-iPhone
+          path: artifact/AIKeyboard-AutomaticContext.ipa
