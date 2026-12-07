@@ -27,15 +27,16 @@ struct SuggestedReply {
 }
 
 @available(iOS 26.0, *)
+@Generable
+struct ReplyChoices {
+    @Guide(description: "Three distinct, ready-to-send replies in the requested language.", .count(3))
+    var replies: [String]
+}
+
+@available(iOS 26.0, *)
 @MainActor
 enum IncomingReplyService {
     static let english = Locale.Language(identifier: "en")
-
-    @Generable
-    private struct ReplyChoices {
-        @Guide(description: "Three distinct, ready-to-send replies in the requested language.", .count(3))
-        var replies: [String]
-    }
 
     enum ReplyError: LocalizedError {
         case unavailable(String)
