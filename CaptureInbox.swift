@@ -12,8 +12,40 @@ struct CapturedMessage: Codable, Identifiable {
     var senderAddress: String?
     let receivedAt: Date
     var routes: Set<CaptureRoute>
+    var contactName: String? = nil
 
-    var senderLabel: String { senderName ?? senderAddress ?? "Unknown sender" }
+    var senderLabel: String { contactName ?? senderName ?? senderAddress ?? "Unknown sender" }
+    var senderGroup: CaptureSenderGroup {
+        senderAddress.flatMap(CaptureSenderIdentity.key).map(CaptureSenderGroup.address) ?? .unidentified(id)
+    }
+}
+
+enum CaptureSenderGroup: Hashable {
+    case address(String)
+    case unidentified(UUID)
+}
+
+enum CaptureSenderIdentity {
+    static func key(_ value: String) -> String? {
+        let address = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let phone = phoneNumber(address) { return "phone:" + phone }
+        let email = address.split(separator: "@", omittingEmptySubsequences: false)
+        if email.count == 2, !email[0].isEmpty, !email[1].isEmpty,
+           !address.contains(where: \.isWhitespace) {
+            return "email:" + address.lowercased()
+        }
+        return nil
+    }
+
+    static func phoneNumber(_ value: String) -> String? {
+        let address = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = address.hasPrefix("+") ? address.dropFirst() : address[...]
+        let digits = body.filter { $0.isASCII && $0.isNumber }
+        guard !digits.isEmpty, body.allSatisfy({ ($0.isASCII && $0.isNumber) || "()- .".contains($0) }) else {
+            return nil
+        }
+        return (address.hasPrefix("+") ? "+" : "") + digits
+    }
 }
 
 struct CaptureInbox {
@@ -153,6 +185,22 @@ struct CaptureInbox {
             }
             try primary.get()
             try secondary.get()
+        }
+    }
+
+    @MainActor
+    func applyContactNames(_ names: [String: String]) throws -> Int {
+        try writerLock.withLock {
+            let records = try recent()
+            var updated = records
+            for index in updated.indices {
+                let key = updated[index].senderAddress.flatMap(CaptureSenderIdentity.key)
+                updated[index].contactName = key.flatMap { names[$0] }.flatMap(cleanMetadata)
+            }
+            if zip(records, updated).contains(where: { $0.0.contactName != $0.1.contactName }) {
+                try write(updated)
+            }
+            return updated.filter { $0.contactName != nil }.count
         }
     }
 

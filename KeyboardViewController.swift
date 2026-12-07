@@ -4,6 +4,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 final class KeyboardViewController: UIInputViewController {
+    private static let extensionRun = UUID()
     private struct LegacyMessage: Decodable {
         let message: String
         let translation: String?
@@ -24,6 +25,15 @@ final class KeyboardViewController: UIInputViewController {
     private let inboxPanel = UIStackView()
     private let inboxRows = UIStackView()
     private let inboxStatus = UILabel()
+    private var selectedSender: CaptureSenderGroup?
+    private var observedDocument: UUID?
+    private var trace = DocumentIdentityTrace.load()
+    private var traceTask: Task<Void, Never>?
+    private let traceSummary = UILabel()
+    private let traceLog = UILabel()
+    private let traceToggle = UIButton(type: .system)
+    private let sampleButton = UIButton(type: .system)
+    private let traceLogToggle = UIButton(type: .system)
     private let capturedSenderLabel = UILabel()
     private let messageLabel = UILabel()
     private let translationLabel = UILabel()
@@ -59,12 +69,22 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        clearMessage()
+        observedDocument = textDocumentProxy.documentIdentifier
+        recordDocument(.opened)
+        startTraceObservation()
         updateAccessLabel()
         refreshInbox()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        if let observedDocument {
+            recordDocument(.dismissed, document: observedDocument)
+        }
+        observedDocument = nil
+        traceTask?.cancel()
+        traceTask = nil
         clearMessage()
         removeInboxRows()
         inboxStatus.text = nil
@@ -73,12 +93,12 @@ final class KeyboardViewController: UIInputViewController {
 
     override func textDidChange(_ textInput: (any UITextInput)?) {
         super.textDidChange(textInput)
-        clearIfDocumentChanged()
+        observeDocument()
     }
 
     override func selectionDidChange(_ textInput: (any UITextInput)?) {
         super.selectionDidChange(textInput)
-        clearIfDocumentChanged()
+        observeDocument()
     }
 
     private func setupKeyboard() {
@@ -141,7 +161,7 @@ final class KeyboardViewController: UIInputViewController {
         regenerateButton.addTarget(self, action: #selector(regenerate), for: .touchUpInside)
         clearButton.configuration = .borderless()
         clearButton.configuration?.title = "Clear"
-        clearButton.addTarget(self, action: #selector(clearMessage), for: .touchUpInside)
+        clearButton.addTarget(self, action: #selector(clearAndRefresh), for: .touchUpInside)
         let actions = UIStackView(arrangedSubviews: [toneButton, regenerateButton, clearButton])
         actions.spacing = 4
 
@@ -185,6 +205,28 @@ final class KeyboardViewController: UIInputViewController {
         configureLabel(storageDiagnosticLabel, style: .footnote)
         storageDiagnosticLabel.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         diagnosticsPanel.addArrangedSubview(accessLabel)
+        configureLabel(traceSummary, style: .footnote)
+        traceSummary.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        configureLabel(traceLog, style: .caption1)
+        traceLog.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        traceLog.isHidden = true
+        traceToggle.configuration = .tinted()
+        traceToggle.addTarget(self, action: #selector(toggleTraceRecording), for: .touchUpInside)
+        sampleButton.configuration = .tinted()
+        sampleButton.configuration?.title = "Tag Test Chat"
+        sampleButton.showsMenuAsPrimaryAction = true
+        sampleButton.menu = UIMenu(children: DocumentIdentityTrace.Sample.allCases.map { sample in
+            UIAction(title: sample.rawValue) { [weak self] _ in
+                self?.observeDocument()
+                self?.recordDocument(.sample, sample: sample)
+            }
+        })
+        traceLogToggle.configuration = .tinted()
+        traceLogToggle.addTarget(self, action: #selector(toggleTraceLog), for: .touchUpInside)
+        let clearTraceButton = diagnosticButton("Clear Trace", action: #selector(clearTrace))
+        for view in [traceSummary, traceToggle, sampleButton, traceLogToggle, traceLog, clearTraceButton] {
+            diagnosticsPanel.addArrangedSubview(view)
+        }
         let storage = diagnosticButton("Rerun Storage and Keychain Checks", action: #selector(testSharedStorage))
         let model = diagnosticButton("Test Foundation Models", action: #selector(testModel))
         let translation = diagnosticButton("Test Spanish → English", action: #selector(testTranslation))
@@ -233,30 +275,61 @@ final class KeyboardViewController: UIInputViewController {
         removeInboxRows()
         do {
             let messages = try CaptureInbox().recent()
-            inboxStatus.text = messages.isEmpty
-                ? "No recent captures. Set up the Shortcuts automations in the companion app."
-                : "Choose the message you want to answer."
-            for message in messages {
-                let button = UIButton(type: .system)
-                var style = UIButton.Configuration.tinted()
-                style.title = message.senderLabel
-                let preview = String(message.text.prefix(100))
-                    .components(separatedBy: .newlines).joined(separator: " ")
-                style.subtitle = message.text.count > 100 ? preview + "…" : preview
-                style.titleAlignment = .leading
-                style.subtitleLineBreakMode = .byTruncatingTail
-                style.image = UIImage(systemName: "chevron.right")
-                style.imagePlacement = .trailing
-                style.imagePadding = 8
-                button.configuration = style
-                button.contentHorizontalAlignment = .fill
-                let id = message.id
-                button.addAction(UIAction { [weak self] _ in self?.chooseCapture(id) }, for: .touchUpInside)
-                inboxRows.addArrangedSubview(button)
+            let document = textDocumentProxy.documentIdentifier
+            if let selectedSender {
+                let candidates = messages.filter { $0.senderGroup == selectedSender }
+                inboxStatus.text = candidates.isEmpty
+                    ? "These captures expired or were cleared."
+                    : "Choose the capture time for this conversation. Sender matches can come from other chats."
+                addInboxButton(title: "All Senders") { [weak self] in
+                    self?.selectedSender = nil
+                    self?.refreshInbox()
+                }
+                for message in candidates {
+                    let id = message.id
+                    let time = message.receivedAt.formatted(date: .omitted, time: .standard)
+                    addInboxButton(title: time, subtitle: message.senderLabel) { [weak self] in
+                        self?.chooseCapture(id, document: document)
+                    }
+                }
+            } else {
+                inboxStatus.text = messages.isEmpty
+                    ? "No recent captures. Set up the Shortcuts automations in the companion app."
+                    : "Choose a sender, then confirm a capture. Message text remains hidden until you choose."
+                let groups = Dictionary(grouping: messages, by: \.senderGroup)
+                var shown = Set<CaptureSenderGroup>()
+                for message in messages where shown.insert(message.senderGroup).inserted {
+                    let key = message.senderGroup
+                    let members = groups[key] ?? []
+                    let label = members.first(where: { $0.contactName != nil }) ?? message
+                    let detail = label.senderAddress == label.senderLabel ? nil : label.senderAddress
+                    let count = "\(members.count) capture\(members.count == 1 ? "" : "s")"
+                    let subtitle = [detail, count].compactMap { $0 }.joined(separator: " · ")
+                    addInboxButton(title: label.senderLabel, subtitle: subtitle) { [weak self] in
+                        guard let self, self.textDocumentProxy.documentIdentifier == document else { return }
+                        self.selectedSender = key
+                        self.refreshInbox()
+                    }
+                }
             }
         } catch {
             inboxStatus.text = "Inbox unavailable. \(CaptureStorageDiagnostics.describe(error)) Open ⋯ for storage diagnostics."
         }
+    }
+
+    private func addInboxButton(title: String, subtitle: String? = nil, action: @escaping () -> Void) {
+        let button = UIButton(type: .system)
+        var style = UIButton.Configuration.tinted()
+        style.title = title
+        style.subtitle = subtitle
+        style.titleAlignment = .leading
+        style.image = UIImage(systemName: "chevron.right")
+        style.imagePlacement = .trailing
+        style.imagePadding = 8
+        button.configuration = style
+        button.contentHorizontalAlignment = .fill
+        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        inboxRows.addArrangedSubview(button)
     }
 
     private func removeInboxRows() {
@@ -265,14 +338,20 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func chooseCapture(_ id: UUID) {
+    private func chooseCapture(_ id: UUID, document: UUID) {
+        guard textDocumentProxy.documentIdentifier == document, let selectedSender else {
+            observeDocument()
+            return
+        }
         do {
-            guard let item = try CaptureInbox().recent().first(where: { $0.id == id }) else {
+            guard let item = try CaptureInbox().recent().first(where: {
+                $0.id == id && $0.senderGroup == selectedSender
+            }) else {
                 refreshInbox()
                 setStatus("That message expired or was cleared. Choose another capture.", error: true)
                 return
             }
-            importMessage(item.text, document: textDocumentProxy.documentIdentifier,
+            importMessage(item.text, document: document,
                           replacesSelection: false, capturedSender: item.senderLabel)
         } catch {
             refreshInbox()
@@ -488,9 +567,14 @@ final class KeyboardViewController: UIInputViewController {
         textDocumentProxy.deleteBackward()
     }
 
-    private func clearIfDocumentChanged() {
-        if let activeDocument, activeDocument != textDocumentProxy.documentIdentifier {
+    private func observeDocument() {
+        guard let previous = observedDocument else { return }
+        let document = textDocumentProxy.documentIdentifier
+        if previous != document {
+            observedDocument = document
             clearMessage()
+            refreshInbox()
+            recordDocument(.changed, document: document)
         }
     }
 
@@ -506,10 +590,16 @@ final class KeyboardViewController: UIInputViewController {
         pasteLoad = nil
     }
 
-    @objc private func clearMessage() {
+    @objc private func clearAndRefresh() {
+        clearMessage()
+        refreshInbox()
+    }
+
+    private func clearMessage() {
         invalidateWork()
         scroll.setContentOffset(.zero, animated: false)
         activeDocument = nil
+        selectedSender = nil
         input = nil
         replies = []
         previousReplies = []
@@ -591,6 +681,7 @@ final class KeyboardViewController: UIInputViewController {
     @objc private func toggleDiagnostics() {
         clearMessage()
         showDiagnostics(diagnosticsPanel.isHidden)
+        if diagnosticsPanel.isHidden { refreshInbox() }
     }
 
     private func showDiagnostics(_ visible: Bool) {
@@ -602,8 +693,10 @@ final class KeyboardViewController: UIInputViewController {
         diagnosticButtons.forEach { $0.isEnabled = true }
         updateAccessLabel()
         if visible {
+            updateTraceDisplay()
             testSharedStorage()
         } else {
+            traceLog.isHidden = true
             keychainTask?.cancel()
             keychainTask = nil
             storageDiagnosticLabel.text = nil
@@ -612,7 +705,70 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func updateAccessLabel() {
-        accessLabel.text = "\(CaptureStorageDiagnostics.build) · Full Access \(hasFullAccess ? "on" : "off")"
+        accessLabel.text = "Conversation diagnostics 1 · Full Access \(hasFullAccess ? "on" : "off")"
+    }
+
+    private func recordDocument(
+        _ kind: DocumentIdentityTrace.Kind,
+        document: UUID? = nil,
+        sample: DocumentIdentityTrace.Sample? = nil
+    ) {
+        if trace.isRecording {
+            trace.record(kind, document: document ?? textDocumentProxy.documentIdentifier,
+                         extensionRun: Self.extensionRun, sample: sample)
+            trace.persist()
+        }
+        if !diagnosticsPanel.isHidden { updateTraceDisplay() }
+    }
+
+    private func startTraceObservation() {
+        traceTask?.cancel()
+        guard trace.isRecording else { return }
+        traceTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                guard let self else { return }
+                self.observeDocument()
+            }
+        }
+    }
+
+    @objc private func toggleTraceRecording() {
+        if trace.isRecording {
+            trace.stop()
+            trace.persist()
+            traceTask?.cancel()
+        } else {
+            trace.start()
+            recordDocument(.opened)
+            startTraceObservation()
+        }
+        updateTraceDisplay()
+    }
+
+    @objc private func toggleTraceLog() {
+        traceLog.isHidden.toggle()
+        updateTraceDisplay()
+    }
+
+    @objc private func clearTrace() {
+        traceTask?.cancel()
+        traceTask = nil
+        trace.clear()
+        updateTraceDisplay()
+    }
+
+    private func updateTraceDisplay() {
+        traceSummary.text = trace.summary(for: textDocumentProxy.documentIdentifier)
+        traceToggle.configuration?.title = trace.isRecording ? "Stop Recording" : "Start Recording"
+        sampleButton.isEnabled = trace.isRecording
+        traceLogToggle.configuration?.title = traceLog.isHidden ? "Show Event Log" : "Hide Event Log"
+        guard !traceLog.isHidden else { return }
+        traceLog.text = trace.events.isEmpty ? "No events recorded." : trace.events.reversed().map { event in
+            let time = event.date.formatted(date: .abbreviated, time: .standard)
+            let label = event.sample.map { " · \($0.rawValue)" } ?? ""
+            return "\(time) · \(event.kind.rawValue)\(label)\n\(event.document.uuidString) · run \(event.extensionRun.uuidString.prefix(8))"
+        }.joined(separator: "\n\n")
     }
 
     @objc private func testSharedStorage() {

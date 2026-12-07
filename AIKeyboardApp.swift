@@ -54,6 +54,8 @@ private struct CaptureSetupView: View {
     @State private var keychainResult: String?
     @State private var attempt = 0
     @State private var confirmingClear = false
+    @State private var resolvingContacts = false
+    @State private var contactsStatus = "Contact names are optional. Lookups use recent captured phone numbers."
 
     var body: some View {
         Form {
@@ -85,6 +87,12 @@ private struct CaptureSetupView: View {
                 Text("Up to 12 messages are kept locally. The keyboard hides entries after 15 minutes. The app removes expired entries on the next capture or storage check.")
                     .font(.footnote)
             }
+            Section("Sender Labels") {
+                Button("Resolve Recent Contact Names", action: resolveContacts)
+                    .disabled(resolvingContacts)
+                Text(contactsStatus)
+                    .font(.footnote)
+            }
             Section("Shortcuts Setup") {
                 Text("In Shortcuts, create a Message automation and choose Run Immediately. Add AI Reply Keyboard’s Capture Incoming Message action.")
                 Text("For selected contacts, set Sender, leave Message Contains unset, and choose Sender Filter in the action.")
@@ -92,7 +100,8 @@ private struct CaptureSetupView: View {
                 Text("For both rules, set Message Text to the incoming message content from Shortcut Input. Map Sender Name and Sender Address only when Shortcuts supplies those values.")
             }
             Section("Keyboard") {
-                Text("Open AI Reply Keyboard and choose the intended message under Recent Messages. The inbox is shared locally with the keyboard. The app cannot determine which chat is open.")
+                Text("Open AI Reply Keyboard and choose a sender and a capture time under Recent Messages. Sender groups can include several chats, so select only the capture you intend to answer.")
+                Text("For the document identifier experiment, open the keyboard’s ellipsis menu and start recording. Tag each sample with its test chat label.")
             }
         }
         .navigationTitle("Automatic Context")
@@ -101,6 +110,29 @@ private struct CaptureSetupView: View {
             Button("Clear Captured Messages", role: .destructive) {
                 run("Clear Captured Messages") { try $0.clear() }
                 keychainResult = CaptureStorageDiagnostics.clearCompanionMarkers()
+            }
+        }
+    }
+
+    private func resolveContacts() {
+        resolvingContacts = true
+        contactsStatus = "Looking up recent sender numbers…"
+        Task { @MainActor in
+            defer { resolvingContacts = false }
+            do {
+                let inbox = CaptureInbox()
+                let numbers = Set(try inbox.recent().compactMap {
+                    $0.senderAddress.flatMap(CaptureSenderIdentity.phoneNumber)
+                })
+                guard !numbers.isEmpty else {
+                    contactsStatus = "No recent captures contain phone numbers."
+                    return
+                }
+                let names = try await CaptureContactLookup.names(for: numbers)
+                let updated = try inbox.applyContactNames(names)
+                contactsStatus = "Named \(updated) recent captures with a unique match."
+            } catch {
+                contactsStatus = "Contact lookup failed. \(error.localizedDescription)"
             }
         }
     }

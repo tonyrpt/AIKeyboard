@@ -60,7 +60,49 @@ struct CaptureInboxChecks {
 
         try testConcurrentWriters(directory: directory, inbox: inbox)
         try testKeychainTransport()
+        try testSenderGrouping(inbox: inbox)
+        testDocumentTrace()
         print("Capture inbox checks passed.")
+    }
+
+    @MainActor
+    private static func testSenderGrouping(inbox: CaptureInbox) throws {
+        try inbox.clear()
+        try inbox.capture(text: "A", senderName: nil, senderAddress: "+1 (555) 0100", route: .senderFilter)
+        try inbox.capture(text: "B", senderName: nil, senderAddress: "+15550100", route: .senderFilter)
+        try inbox.capture(text: "C", senderName: "Same label", senderAddress: nil, route: .senderFilter)
+        try inbox.capture(text: "D", senderName: "Same label", senderAddress: nil, route: .senderFilter)
+        let count = try inbox.applyContactNames(["phone:+15550100": "Test Contact"])
+        precondition(count == 2)
+        let records = try inbox.recent()
+        let groups = Dictionary(grouping: records, by: \.senderGroup)
+        precondition(groups.count == 3)
+        precondition(groups[.address("phone:+15550100")]?.allSatisfy { $0.senderLabel == "Test Contact" } == true)
+        precondition(CaptureSenderIdentity.key("15550100") != CaptureSenderIdentity.key("+15550100"))
+        precondition(CaptureSenderIdentity.key("Phone 555") == nil)
+    }
+
+    private static func testDocumentTrace() {
+        var trace = DocumentIdentityTrace()
+        let shared = UUID()
+        let changed = UUID()
+        let firstRun = UUID()
+        let secondRun = UUID()
+        trace.record(.opened, document: shared, extensionRun: firstRun)
+        precondition(trace.events.isEmpty)
+        trace.start()
+        trace.record(.sample, document: shared, extensionRun: firstRun, sample: .chatA)
+        trace.record(.sample, document: shared, extensionRun: firstRun, sample: .chatB)
+        trace.record(.sample, document: changed, extensionRun: secondRun, sample: .chatA)
+        precondition(trace.labels(for: shared) == [.chatA, .chatB])
+        precondition(trace.documents(for: .chatA) == [shared, changed])
+        for _ in 0...DocumentIdentityTrace.limit {
+            trace.record(.opened, document: changed, extensionRun: secondRun)
+        }
+        precondition(trace.events.count == DocumentIdentityTrace.limit)
+        trace.stop()
+        trace.record(.dismissed, document: changed, extensionRun: secondRun)
+        precondition(trace.events.last?.kind == .opened)
     }
 
     @MainActor

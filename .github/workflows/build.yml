@@ -4,7 +4,7 @@ name: Build AI Keyboard
 on:
   workflow_dispatch:
   push:
-    branches: [automatic-context-spike]
+    branches: [conversation-context-spike]
 
 jobs:
   build:
@@ -22,7 +22,7 @@ jobs:
 
       - name: Test capture inbox
         run: |
-          swiftc -swift-version 5 CaptureInbox.swift CaptureInboxStorage.swift Tests/CaptureInboxChecks.swift -o "$RUNNER_TEMP/inbox-checks"
+          swiftc -swift-version 5 CaptureInbox.swift CaptureInboxStorage.swift DocumentIdentityTrace.swift Tests/CaptureInboxChecks.swift -o "$RUNNER_TEMP/inbox-checks"
           "$RUNNER_TEMP/inbox-checks"
 
       - name: Generate Xcode project
@@ -60,6 +60,7 @@ jobs:
           keyboard="$app/PlugIns/AIKeyboardExtension.appex"
           test -f "$keyboard/Info.plist"
           test -d "$app/Metadata.appintents"
+          /usr/libexec/PlistBuddy -c 'Print :NSContactsUsageDescription' "$app/Info.plist"
           # Ad-hoc signatures carry the requested capability to the re-signing step.
           # Device installation still requires valid Apple profiles for both targets.
           for bundle in "$keyboard" "$app"; do
@@ -69,11 +70,11 @@ jobs:
               "$RUNNER_TEMP/capture-entitlements.plist" | grep -Fx group.com.aireply.app.automatic-context
           done
           mkdir -p artifact
-          zip -qry artifact/AIKeyboard-KeychainInbox.ipa Payload
-          unzip -tq artifact/AIKeyboard-KeychainInbox.ipa
+          zip -qry artifact/AIKeyboard-ConversationDiagnostics.ipa Payload
+          unzip -tq artifact/AIKeyboard-ConversationDiagnostics.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: AIKeyboard-KeychainInbox-iPhone
-          path: artifact/AIKeyboard-KeychainInbox.ipa
+          name: AIKeyboard-ConversationDiagnostics-iPhone
+          path: artifact/AIKeyboard-ConversationDiagnostics.ipa

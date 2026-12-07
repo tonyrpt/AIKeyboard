@@ -23,12 +23,14 @@ targets:
       - CaptureInboxStorage.swift
       - CaptureStorageDiagnostics.swift
       - CaptureIncomingMessageIntent.swift
+      - CaptureContactLookup.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aireply.app
         CODE_SIGN_ENTITLEMENTS: CaptureInbox.entitlements
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSContactsUsageDescription: "Find contact names for phone numbers already captured by your Shortcuts automations."
         TARGETED_DEVICE_FAMILY: "1"
     dependencies:
       - target: AIKeyboardExtension
@@ -44,6 +46,7 @@ targets:
       - CaptureInbox.swift
       - CaptureInboxStorage.swift
       - CaptureStorageDiagnostics.swift
+      - DocumentIdentityTrace.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aireply.app.keyboard
