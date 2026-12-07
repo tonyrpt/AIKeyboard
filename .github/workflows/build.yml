@@ -69,11 +69,11 @@ jobs:
               "$RUNNER_TEMP/capture-entitlements.plist" | grep -Fx group.com.aireply.app.automatic-context
           done
           mkdir -p artifact
-          zip -qry artifact/AIKeyboard-AutomaticContext.ipa Payload
-          unzip -tq artifact/AIKeyboard-AutomaticContext.ipa
+          zip -qry artifact/AIKeyboard-StorageDiagnostics.ipa Payload
+          unzip -tq artifact/AIKeyboard-StorageDiagnostics.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: AIKeyboard-AutomaticContext-iPhone
-          path: artifact/AIKeyboard-AutomaticContext.ipa
+          name: AIKeyboard-StorageDiagnostics-iPhone
+          path: artifact/AIKeyboard-StorageDiagnostics.ipa

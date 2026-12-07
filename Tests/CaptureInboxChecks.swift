@@ -8,6 +8,10 @@ struct CaptureInboxChecks {
         defer { try? FileManager.default.removeItem(at: directory) }
         let inbox = CaptureInbox(directory: directory)
         let start = Date(timeIntervalSince1970: 1_800_000_000)
+        precondition(CaptureInbox.isSignerRemap(CaptureInbox.groupIdentifier + ".A1BC2345DE"))
+        precondition(!CaptureInbox.isSignerRemap(CaptureInbox.groupIdentifier))
+        precondition(!CaptureInbox.isSignerRemap("group.com.unrelated.A1BC2345DE"))
+        precondition(!CaptureInbox.isSignerRemap(CaptureInbox.groupIdentifier + ".short"))
 
         try inbox.capture(text: "See you soon", senderName: "Sam", senderAddress: "+1 (555) 0100",
                           route: .senderFilter, now: start)

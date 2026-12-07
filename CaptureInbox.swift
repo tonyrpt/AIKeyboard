@@ -22,6 +22,29 @@ struct CaptureInbox {
     static let limit = 12
     static let overlapWindow: TimeInterval = 10
 
+    static var remappedGroupIdentifiers: [String] {
+        let signerGroups = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] ?? []
+        return signerGroups.filter { isSignerRemap($0) }
+    }
+
+    static func isSignerRemap(_ identifier: String) -> Bool {
+        let prefix = groupIdentifier + "."
+        guard identifier.hasPrefix(prefix) else { return false }
+        let suffix = identifier.dropFirst(prefix.count)
+        return suffix.utf8.count == 10 && suffix.utf8.allSatisfy {
+            (65...90).contains($0) || (48...57).contains($0)
+        }
+    }
+
+    static func sharedContainer() -> (identifier: String, url: URL)? {
+        for identifier in [groupIdentifier] + remappedGroupIdentifiers {
+            if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier) {
+                return (identifier, url)
+            }
+        }
+        return nil
+    }
+
     enum InboxError: LocalizedError {
         case missingGroup
         case invalidMessage
@@ -29,7 +52,7 @@ struct CaptureInbox {
         var errorDescription: String? {
             switch self {
             case .missingGroup:
-                "Shared inbox unavailable. The app and keyboard need matching App Group signing."
+                "iOS did not return a shared container for the configured App Group or its signer-provided remap."
             case .invalidMessage:
                 "Provide nonempty message text of up to 2,000 UTF-8 bytes."
             }
@@ -43,10 +66,10 @@ struct CaptureInbox {
     }
 
     init() throws {
-        guard let root = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Self.groupIdentifier) else {
+        guard let container = Self.sharedContainer() else {
             throw InboxError.missingGroup
         }
-        self.init(directory: root.appendingPathComponent("IncomingContext", isDirectory: true))
+        self.init(directory: container.url.appendingPathComponent("IncomingContext", isDirectory: true))
     }
 
     private var file: URL { directory.appendingPathComponent("recent.json") }
@@ -57,9 +80,10 @@ struct CaptureInbox {
 
     // The companion app is the sole writer. The keyboard only reads atomic snapshots.
     @MainActor
+    @discardableResult
     func capture(
         text: String, senderName: String?, senderAddress: String?, route: CaptureRoute, now: Date = .now
-    ) throws {
+    ) throws -> UUID {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= 2_000 else {
             throw InboxError.invalidMessage
         }
@@ -76,18 +100,22 @@ struct CaptureInbox {
         // Pair the oldest matching capture first. Without identity, only pair an unambiguous candidate.
         let duplicate = comparisons.last(where: { $0.1 == true })?.0 ??
             (comparisons.count == 1 && comparisons[0].1 == nil ? comparisons[0].0 : nil)
+        let id: UUID
         if let duplicate {
+            id = records[duplicate].id
             records[duplicate].routes.insert(route)
             records[duplicate].senderName = records[duplicate].senderName ?? name
             records[duplicate].senderAddress = records[duplicate].senderAddress ?? address
         } else {
+            id = UUID()
             records.insert(
-                CapturedMessage(id: UUID(), text: text, senderName: name, senderAddress: address,
+                CapturedMessage(id: id, text: text, senderName: name, senderAddress: address,
                                 receivedAt: now, routes: [route]),
                 at: 0
             )
         }
         try write(Array(records.prefix(Self.limit)))
+        return id
     }
 
     @MainActor

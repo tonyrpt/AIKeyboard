@@ -20,6 +20,7 @@ targets:
       - AIKeyboardApp.swift
       - FoundationModelsDiagnostic.swift
       - CaptureInbox.swift
+      - CaptureStorageDiagnostics.swift
       - CaptureIncomingMessageIntent.swift
     settings:
       base:
@@ -40,6 +41,7 @@ targets:
       - FoundationModelsDiagnostic.swift
       - IncomingReplyService.swift
       - CaptureInbox.swift
+      - CaptureStorageDiagnostics.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aireply.app.keyboard

@@ -47,21 +47,38 @@ struct ContentView: View {
     }
 }
 
+@MainActor
 private struct CaptureSetupView: View {
-    @State private var status = ""
+    @State private var result = "No action run yet."
+    @State private var report = CaptureStorageDiagnostics.fileReport()
+    @State private var keychainResult: String?
+    @State private var attempt = 0
     @State private var confirmingClear = false
 
     var body: some View {
         Form {
-            Section("Private Inbox") {
-                Text(status)
-                Button("Check Inbox", action: refresh)
-                Button("Write Test Message") {
-                    update {
-                        try $0.capture(text: "Are we still meeting at noon?", senderName: "Test Sender",
-                                       senderAddress: nil, route: .senderFilter)
-                    }
+            Section("Storage Diagnostics") {
+                Text(result)
+                    .font(.headline)
+                Text(report)
+                    .font(.footnote.monospaced())
+                Button("Check Shared Storage") {
+                    run("Check Shared Storage") { try $0.prune() }
                 }
+                Button("Write Test Message", action: writeTestMessage)
+                    .buttonStyle(.borderedProminent)
+                Button("Write Keychain Test Markers") {
+                    attempt += 1
+                    result = "Action \(attempt) · Keychain test completed"
+                    keychainResult = CaptureStorageDiagnostics.writeCompanionMarkers()
+                    report = CaptureStorageDiagnostics.fileReport()
+                }
+                if let keychainResult {
+                    Text(keychainResult)
+                        .font(.footnote.monospaced())
+                }
+            }
+            Section("Private Inbox") {
                 Button("Clear Captured Messages", role: .destructive) {
                     confirmingClear = true
                 }
@@ -79,25 +96,37 @@ private struct CaptureSetupView: View {
             }
         }
         .navigationTitle("Automatic Context")
-        .onAppear(perform: refresh)
+        .onAppear { report = CaptureStorageDiagnostics.fileReport() }
         .confirmationDialog("Clear captured messages?", isPresented: $confirmingClear, titleVisibility: .visible) {
-            Button("Clear Captured Messages", role: .destructive) { update { try $0.clear() } }
+            Button("Clear Captured Messages", role: .destructive) {
+                run("Clear Captured Messages") { try $0.clear() }
+                keychainResult = CaptureStorageDiagnostics.clearCompanionMarkers()
+            }
         }
     }
 
-    private func refresh() {
-        update { try $0.prune() }
+    private func writeTestMessage() {
+        run("Write Test Message") { inbox in
+            let sender = "Test Sender"
+            let text = "Are we still meeting at noon?"
+            let id = try inbox.capture(text: text, senderName: sender, senderAddress: nil, route: .senderFilter)
+            let record = try inbox.recent().first { $0.id == id }
+            guard record?.text == text, record?.senderName == sender else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
     }
 
-    private func update(_ operation: (CaptureInbox) throws -> Void) {
+    private func run(_ action: String, operation: (CaptureInbox) throws -> Void) {
+        attempt += 1
+        let prefix = "Action \(attempt) · \(action)"
         do {
-            let inbox = try CaptureInbox()
-            try operation(inbox)
-            let count = try inbox.recent().count
-            status = "Shared inbox available in the app · \(count) recent."
+            try operation(CaptureInbox())
+            result = "\(prefix) passed."
         } catch {
-            status = "Inbox check failed. \(error.localizedDescription)"
+            result = "\(prefix) failed. \(CaptureStorageDiagnostics.describe(error))"
         }
+        report = CaptureStorageDiagnostics.fileReport()
     }
 }
 

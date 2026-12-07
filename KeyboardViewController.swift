@@ -32,6 +32,7 @@ final class KeyboardViewController: UIInputViewController {
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let accessLabel = UILabel()
     private let diagnosticLabel = UILabel()
+    private let storageDiagnosticLabel = UILabel()
     private let diagnosticToggle = UIButton(type: .system)
     private let toneButton = UIButton(type: .system)
     private let regenerateButton = UIButton(type: .system)
@@ -179,11 +180,14 @@ final class KeyboardViewController: UIInputViewController {
         configureStack(diagnosticsPanel)
         configureLabel(accessLabel, style: .footnote)
         configureLabel(diagnosticLabel, style: .footnote)
+        configureLabel(storageDiagnosticLabel, style: .footnote)
+        storageDiagnosticLabel.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         diagnosticsPanel.addArrangedSubview(accessLabel)
+        let storage = diagnosticButton("Check Shared Storage", action: #selector(testSharedStorage))
         let model = diagnosticButton("Test Foundation Models", action: #selector(testModel))
         let translation = diagnosticButton("Test Spanish → English", action: #selector(testTranslation))
-        diagnosticButtons = [model, translation]
-        for item in [model, translation, diagnosticLabel] {
+        diagnosticButtons = [storage, model, translation]
+        for item in [storage, storageDiagnosticLabel, model, translation, diagnosticLabel] {
             diagnosticsPanel.addArrangedSubview(item)
         }
 
@@ -242,7 +246,7 @@ final class KeyboardViewController: UIInputViewController {
                 inboxRows.addArrangedSubview(button)
             }
         } catch {
-            inboxStatus.text = "Inbox unavailable. Check Automatic Context in the companion app."
+            inboxStatus.text = "Inbox unavailable. \(CaptureStorageDiagnostics.describe(error)) Open ⋯ for storage diagnostics."
         }
     }
 
@@ -586,12 +590,21 @@ final class KeyboardViewController: UIInputViewController {
         diagnosticToggle.configuration?.image = UIImage(systemName: visible ? "xmark.circle" : "ellipsis.circle")
         diagnosticToggle.accessibilityLabel = visible ? "Close Diagnostics" : "Diagnostics"
         diagnosticLabel.text = "Run a sample to check this keyboard process."
+        storageDiagnosticLabel.text = visible ? CaptureStorageDiagnostics.fileReport() : nil
         diagnosticButtons.forEach { $0.isEnabled = true }
         updateAccessLabel()
     }
 
     private func updateAccessLabel() {
         accessLabel.text = "Keyboard diagnostics · Full Access \(hasFullAccess ? "on" : "off")"
+    }
+
+    @objc private func testSharedStorage() {
+        refreshInbox()
+        storageDiagnosticLabel.text = [
+            CaptureStorageDiagnostics.fileReport(),
+            CaptureStorageDiagnostics.readKeyboardMarkers()
+        ].joined(separator: "\n")
     }
 
     @objc private func testModel() {
