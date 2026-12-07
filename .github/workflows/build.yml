@@ -22,7 +22,7 @@ jobs:
 
       - name: Test capture inbox
         run: |
-          swiftc -swift-version 5 CaptureInbox.swift Tests/CaptureInboxChecks.swift -o "$RUNNER_TEMP/inbox-checks"
+          swiftc -swift-version 5 CaptureInbox.swift CaptureInboxStorage.swift Tests/CaptureInboxChecks.swift -o "$RUNNER_TEMP/inbox-checks"
           "$RUNNER_TEMP/inbox-checks"
 
       - name: Generate Xcode project
@@ -69,11 +69,11 @@ jobs:
               "$RUNNER_TEMP/capture-entitlements.plist" | grep -Fx group.com.aireply.app.automatic-context
           done
           mkdir -p artifact
-          zip -qry artifact/AIKeyboard-StorageDiagnostics3.ipa Payload
-          unzip -tq artifact/AIKeyboard-StorageDiagnostics3.ipa
+          zip -qry artifact/AIKeyboard-KeychainInbox.ipa Payload
+          unzip -tq artifact/AIKeyboard-KeychainInbox.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: AIKeyboard-StorageDiagnostics3-iPhone
-          path: artifact/AIKeyboard-StorageDiagnostics3.ipa
+          name: AIKeyboard-KeychainInbox-iPhone
+          path: artifact/AIKeyboard-KeychainInbox.ipa

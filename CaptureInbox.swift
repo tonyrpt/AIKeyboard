@@ -46,33 +46,37 @@ struct CaptureInbox {
     }
 
     enum InboxError: LocalizedError {
-        case missingGroup
         case invalidMessage
 
         var errorDescription: String? {
-            switch self {
-            case .missingGroup:
-                "iOS did not return a shared container for the configured App Group or its signer-provided remap."
-            case .invalidMessage:
-                "Provide nonempty message text of up to 2,000 UTF-8 bytes."
-            }
+            "Provide nonempty message text of up to 2,000 UTF-8 bytes."
         }
     }
 
-    let directory: URL
+    private let storage: CaptureInboxStorage
+    private let additionalStorageToClear: CaptureInboxStorage?
+    private let writerLock: CaptureInboxWriterLock
+
+    var storageName: String { storage.name }
 
     init(directory: URL) {
-        self.directory = directory
+        storage = .appGroup(directory)
+        additionalStorageToClear = nil
+        writerLock = CaptureInboxWriterLock(directory: directory)
     }
 
-    init() throws {
-        guard let container = Self.sharedContainer() else {
-            throw InboxError.missingGroup
+    init() {
+        if let container = Self.sharedContainer() {
+            storage = .appGroup(container.url.appendingPathComponent("IncomingContext", isDirectory: true))
+            additionalStorageToClear = .keychain
+        } else {
+            storage = .keychain
+            additionalStorageToClear = nil
         }
-        self.init(directory: container.url.appendingPathComponent("IncomingContext", isDirectory: true))
+        writerLock = CaptureInboxWriterLock(
+            directory: URL.applicationSupportDirectory.appendingPathComponent("IncomingContextLock", isDirectory: true)
+        )
     }
-
-    private var file: URL { directory.appendingPathComponent("recent.json") }
 
     func recent(now: Date = .now) throws -> [CapturedMessage] {
         try read().filter { now.timeIntervalSince($0.receivedAt) < Self.retention }
@@ -87,8 +91,13 @@ struct CaptureInbox {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= 2_000 else {
             throw InboxError.invalidMessage
         }
-        let name = cleanMetadata(senderName)
-        let address = cleanMetadata(senderAddress)
+        return try writerLock.withLock {
+            try save(text: text, name: cleanMetadata(senderName), address: cleanMetadata(senderAddress),
+                     route: route, now: now)
+        }
+    }
+
+    private func save(text: String, name: String?, address: String?, route: CaptureRoute, now: Date) throws -> UUID {
         var records = try recent(now: now)
         let overlap = records.indices.filter { index in
             let record = records[index]
@@ -108,10 +117,11 @@ struct CaptureInbox {
             records[duplicate].senderAddress = records[duplicate].senderAddress ?? address
         } else {
             id = UUID()
+            let index = records.firstIndex { $0.receivedAt <= now } ?? records.endIndex
             records.insert(
                 CapturedMessage(id: id, text: text, senderName: name, senderAddress: address,
                                 receivedAt: now, routes: [route]),
-                at: 0
+                at: index
             )
         }
         try write(Array(records.prefix(Self.limit)))
@@ -120,44 +130,39 @@ struct CaptureInbox {
 
     @MainActor
     func prune(now: Date = .now) throws {
-        let records = try read()
-        let remaining = records.filter { now.timeIntervalSince($0.receivedAt) < Self.retention }
-        if remaining.isEmpty {
-            try clear()
-        } else if records.count != remaining.count {
-            try write(remaining)
+        try writerLock.withLock {
+            let records = try read()
+            let remaining = records.filter { now.timeIntervalSince($0.receivedAt) < Self.retention }
+            if remaining.isEmpty {
+                try storage.clear()
+            } else if records.count != remaining.count {
+                try write(remaining)
+            }
         }
     }
 
     @MainActor
     func clear() throws {
-        do {
-            try FileManager.default.removeItem(at: file)
-        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
-            return
+        try writerLock.withLock {
+            // Attempt both stores even if clearing one of them fails.
+            let primary = Result { try storage.clear() }
+            let secondary = Result {
+                if let additionalStorageToClear {
+                    try additionalStorageToClear.clear()
+                }
+            }
+            try primary.get()
+            try secondary.get()
         }
     }
 
     private func read() throws -> [CapturedMessage] {
-        do {
-            return try JSONDecoder().decode([CapturedMessage].self, from: Data(contentsOf: file))
-        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
-            return []
-        }
+        guard let data = try storage.read() else { return [] }
+        return try JSONDecoder().decode([CapturedMessage].self, from: data)
     }
 
     private func write(_ records: [CapturedMessage]) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var folder = directory
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try folder.setResourceValues(values)
-        let data = try JSONEncoder().encode(records)
-        #if os(iOS)
-        try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        #else
-        try data.write(to: file, options: .atomic)
-        #endif
+        try storage.write(JSONEncoder().encode(records))
     }
 
     private func cleanMetadata(_ value: String?) -> String? {

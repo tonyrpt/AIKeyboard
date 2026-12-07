@@ -20,6 +20,7 @@ targets:
       - AIKeyboardApp.swift
       - FoundationModelsDiagnostic.swift
       - CaptureInbox.swift
+      - CaptureInboxStorage.swift
       - CaptureStorageDiagnostics.swift
       - CaptureIncomingMessageIntent.swift
     settings:
@@ -41,6 +42,7 @@ targets:
       - FoundationModelsDiagnostic.swift
       - IncomingReplyService.swift
       - CaptureInbox.swift
+      - CaptureInboxStorage.swift
       - CaptureStorageDiagnostics.swift
     settings:
       base:

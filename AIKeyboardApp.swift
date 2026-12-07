@@ -82,7 +82,7 @@ private struct CaptureSetupView: View {
                 Button("Clear Captured Messages", role: .destructive) {
                     confirmingClear = true
                 }
-                Text("The keyboard ignores messages older than 15 minutes. The app removes expired entries when it checks the inbox or captures a new message. Up to 12 messages are kept locally.")
+                Text("Up to 12 messages are kept locally. The keyboard hides entries after 15 minutes. The app removes expired entries on the next capture or storage check.")
                     .font(.footnote)
             }
             Section("Shortcuts Setup") {

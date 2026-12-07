@@ -1,9 +1,16 @@
 import Foundation
+import Security
 
 @main
 struct CaptureInboxChecks {
     @MainActor
     static func main() throws {
+        let args = CommandLine.arguments
+        if args.count == 4 && args[1] == "--write" {
+            try CaptureInbox(directory: URL(fileURLWithPath: args[2], isDirectory: true))
+                .capture(text: args[3], senderName: nil, senderAddress: nil, route: .senderFilter)
+            return
+        }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let inbox = CaptureInbox(directory: directory)
@@ -50,6 +57,81 @@ struct CaptureInboxChecks {
         try inbox.clear()
         let cleared = try inbox.recent(now: start)
         precondition(cleared.isEmpty)
+
+        try testConcurrentWriters(directory: directory, inbox: inbox)
+        try testKeychainTransport()
         print("Capture inbox checks passed.")
+    }
+
+    @MainActor
+    private static func testConcurrentWriters(directory: URL, inbox: CaptureInbox) throws {
+        let messages = (0..<CaptureInbox.limit).map { "Concurrent capture \($0)" }
+        let workers = try messages.map { text in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+            process.arguments = ["--write", directory.path, text]
+            try process.run()
+            return process
+        }
+        for worker in workers {
+            worker.waitUntilExit()
+            precondition(worker.terminationStatus == 0)
+        }
+        let records = try inbox.recent()
+        precondition(records.count == messages.count && Set(records.map(\.text)) == Set(messages))
+    }
+
+    private static func testKeychainTransport() throws {
+        var stored: Data?
+        var protectionError: OSStatus?
+        var addCount = 0
+        let keychain = InboxKeychain { operation in
+            if let protectionError { return (protectionError, nil) }
+            switch operation {
+            case .read:
+                return (stored == nil ? errSecItemNotFound : errSecSuccess, stored)
+            case .add(let data):
+                addCount += 1
+                precondition(stored == nil)
+                stored = data
+            case .update(let data):
+                guard stored != nil else { return (errSecItemNotFound, nil) }
+                stored = data
+            case .delete:
+                guard stored != nil else { return (errSecItemNotFound, nil) }
+                stored = nil
+            }
+            return (errSecSuccess, nil)
+        }
+
+        let noItem = try keychain.read()
+        precondition(noItem == nil)
+        let first = Data("first".utf8)
+        let second = Data(repeating: 65, count: 32_768)
+        try keychain.write(first)
+        try keychain.write(second)
+        let updated = try keychain.read()
+        precondition(updated == second && addCount == 1)
+
+        protectionError = errSecInteractionNotAllowed
+        do {
+            try keychain.write(first)
+            preconditionFailure("Protected Keychain write should fail.")
+        } catch let error as InboxKeychain.Failure {
+            precondition(error.status == errSecInteractionNotAllowed && error.action == "update")
+        }
+        do {
+            _ = try keychain.read()
+            preconditionFailure("Protected Keychain read must not look like an empty inbox.")
+        } catch let error as InboxKeychain.Failure {
+            precondition(error.status == errSecInteractionNotAllowed && error.action == "read")
+        }
+        protectionError = nil
+        let preserved = try keychain.read()
+        precondition(preserved == second && addCount == 1)
+        try keychain.clear()
+        try keychain.clear()
+        let deleted = try keychain.read()
+        precondition(deleted == nil)
     }
 }

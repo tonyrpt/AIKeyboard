@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 enum CaptureStorageDiagnostics {
-    static let build = "Storage diagnostics 3"
+    static let build = "Keychain inbox 1"
     private static let service = "com.aireply.app.automatic-context.storage-probe"
     private static let appDefault = "companion-default"
     private static let appGroup = "companion-group"
@@ -10,16 +10,13 @@ enum CaptureStorageDiagnostics {
     static func fileReport() -> String {
         let remaps = CaptureInbox.remappedGroupIdentifiers
         let effective = CaptureInbox.sharedContainer()?.identifier
+        let inbox = CaptureInbox()
         let readResult: String
-        if effective != nil {
-            do {
-                let count = try CaptureInbox().recent().count
-                readResult = "Inbox read: OK (\(count) recent)"
-            } catch {
-                readResult = "Inbox read: \(describe(error))"
-            }
-        } else {
-            readResult = "Inbox read: unavailable because the container lookup returned nil"
+        do {
+            let count = try inbox.recent().count
+            readResult = "Inbox read: OK (\(count) recent)"
+        } catch {
+            readResult = "Inbox read: \(describe(error))"
         }
         return [
             build,
@@ -27,6 +24,7 @@ enum CaptureStorageDiagnostics {
             "Configured group: \(CaptureInbox.groupIdentifier)",
             "Signer remap metadata: \(remaps.isEmpty ? "none" : remaps.joined(separator: ", "))",
             "Accessible container: \(effective ?? "none")",
+            "Active inbox storage: \(inbox.storageName)",
             readResult
         ].joined(separator: "\n")
     }
