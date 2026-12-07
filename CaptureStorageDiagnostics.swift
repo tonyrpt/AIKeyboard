@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 enum CaptureStorageDiagnostics {
-    static let build = "Storage diagnostics 2"
+    static let build = "Storage diagnostics 3"
     private static let service = "com.aireply.app.automatic-context.storage-probe"
     private static let appDefault = "companion-default"
     private static let appGroup = "companion-group"
@@ -51,13 +51,31 @@ enum CaptureStorageDiagnostics {
         ].joined(separator: "\n")
     }
 
-    static func readKeyboardMarkers() -> String {
-        let group = testGroup
-        return [
-            probeMembership(group),
-            readMarker(account: appDefault, group: nil, label: "Companion default Keychain marker"),
-            readMarker(account: appGroup, group: group, label: "Companion group Keychain marker")
-        ].joined(separator: "\n")
+    enum KeyboardProbe: CaseIterable, Sendable {
+        case companionDefault, keyboardDefault, companionGroup, groupAccess
+
+        var title: String {
+            switch self {
+            case .companionDefault: "Companion default marker"
+            case .keyboardDefault: "Keyboard default control"
+            case .companionGroup: "Companion App Group marker"
+            case .groupAccess: "Keyboard App Group access"
+            }
+        }
+
+        func run() -> String {
+            switch self {
+            case .companionDefault:
+                // The unscoped query searches only groups the signed keyboard can access.
+                return readMarker(account: appDefault, group: nil, label: title)
+            case .keyboardDefault:
+                return probeMembership(nil, label: title)
+            case .companionGroup:
+                return readMarker(account: appGroup, group: testGroup, label: title)
+            case .groupAccess:
+                return probeMembership(testGroup, label: title)
+            }
+        }
     }
 
     static func clearCompanionMarkers() -> String {
@@ -74,14 +92,14 @@ enum CaptureStorageDiagnostics {
         CaptureInbox.sharedContainer()?.identifier ?? CaptureInbox.groupIdentifier
     }
 
-    private static func probeMembership(_ group: String) -> String {
+    private static func probeMembership(_ group: String?, label: String) -> String {
         let account = "keyboard-membership-\(UUID())"
-        let result = writeMarker(account: account, group: group, label: "Keyboard Keychain group access")
+        let result = writeMarker(account: account, group: group, label: label, verifyRead: group == nil)
         SecItemDelete(query(account: account, group: group) as CFDictionary)
         return result
     }
 
-    private static func writeMarker(account: String, group: String?, label: String) -> String {
+    private static func writeMarker(account: String, group: String?, label: String, verifyRead: Bool = false) -> String {
         let match = query(account: account, group: group)
         let marker = Data(String(Date.now.timeIntervalSince1970).utf8)
         var attributes = match
@@ -96,6 +114,9 @@ enum CaptureStorageDiagnostics {
             return readMarker(account: account, group: group, label: label)
         }
         guard status == errSecSuccess else { return "\(label): \(format(status))" }
+        if verifyRead {
+            return readMarker(account: account, group: group, label: label)
+        }
         let actualGroup = (result as? [String: Any])?[kSecAttrAccessGroup as String] as? String
         return "\(label): OK · \(actualGroup ?? "access group not returned")"
     }

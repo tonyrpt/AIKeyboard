@@ -33,6 +33,8 @@ final class KeyboardViewController: UIInputViewController {
     private let accessLabel = UILabel()
     private let diagnosticLabel = UILabel()
     private let storageDiagnosticLabel = UILabel()
+    private var keychainLabels: [CaptureStorageDiagnostics.KeyboardProbe: UILabel] = [:]
+    private var keychainTask: Task<Void, Never>?
     private let diagnosticToggle = UIButton(type: .system)
     private let toneButton = UIButton(type: .system)
     private let regenerateButton = UIButton(type: .system)
@@ -183,11 +185,18 @@ final class KeyboardViewController: UIInputViewController {
         configureLabel(storageDiagnosticLabel, style: .footnote)
         storageDiagnosticLabel.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         diagnosticsPanel.addArrangedSubview(accessLabel)
-        let storage = diagnosticButton("Check Shared Storage", action: #selector(testSharedStorage))
+        let storage = diagnosticButton("Rerun Storage and Keychain Checks", action: #selector(testSharedStorage))
         let model = diagnosticButton("Test Foundation Models", action: #selector(testModel))
         let translation = diagnosticButton("Test Spanish → English", action: #selector(testTranslation))
         diagnosticButtons = [storage, model, translation]
-        for item in [storage, storageDiagnosticLabel, model, translation, diagnosticLabel] {
+        diagnosticsPanel.addArrangedSubview(storage)
+        for probe in CaptureStorageDiagnostics.KeyboardProbe.allCases {
+            let label = UILabel()
+            configureLabel(label, style: .footnote)
+            diagnosticsPanel.addArrangedSubview(label)
+            keychainLabels[probe] = label
+        }
+        for item in [storageDiagnosticLabel, model, translation, diagnosticLabel] {
             diagnosticsPanel.addArrangedSubview(item)
         }
 
@@ -590,21 +599,39 @@ final class KeyboardViewController: UIInputViewController {
         diagnosticToggle.configuration?.image = UIImage(systemName: visible ? "xmark.circle" : "ellipsis.circle")
         diagnosticToggle.accessibilityLabel = visible ? "Close Diagnostics" : "Diagnostics"
         diagnosticLabel.text = "Run a sample to check this keyboard process."
-        storageDiagnosticLabel.text = visible ? CaptureStorageDiagnostics.fileReport() : nil
         diagnosticButtons.forEach { $0.isEnabled = true }
         updateAccessLabel()
+        if visible {
+            testSharedStorage()
+        } else {
+            keychainTask?.cancel()
+            keychainTask = nil
+            storageDiagnosticLabel.text = nil
+            keychainLabels.values.forEach { $0.text = nil }
+        }
     }
 
     private func updateAccessLabel() {
-        accessLabel.text = "Keyboard diagnostics · Full Access \(hasFullAccess ? "on" : "off")"
+        accessLabel.text = "\(CaptureStorageDiagnostics.build) · Full Access \(hasFullAccess ? "on" : "off")"
     }
 
     @objc private func testSharedStorage() {
-        refreshInbox()
-        storageDiagnosticLabel.text = [
-            CaptureStorageDiagnostics.fileReport(),
-            CaptureStorageDiagnostics.readKeyboardMarkers()
-        ].joined(separator: "\n")
+        keychainTask?.cancel()
+        for (probe, label) in keychainLabels {
+            label.text = "\(probe.title): checking…"
+        }
+        keychainTask = Task { @MainActor [weak self] in
+            await withTaskGroup(of: (CaptureStorageDiagnostics.KeyboardProbe, String).self) { group in
+                for probe in CaptureStorageDiagnostics.KeyboardProbe.allCases {
+                    group.addTask { (probe, probe.run()) }
+                }
+                for await (probe, result) in group {
+                    guard !Task.isCancelled else { return }
+                    self?.keychainLabels[probe]?.text = result
+                }
+            }
+        }
+        storageDiagnosticLabel.text = CaptureStorageDiagnostics.fileReport()
     }
 
     @objc private func testModel() {
