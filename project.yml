@@ -35,6 +35,7 @@ targets:
     sources:
       - KeyboardViewController.swift
       - FoundationModelsDiagnostic.swift
+      - IncomingReplyService.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aireply.app.keyboard

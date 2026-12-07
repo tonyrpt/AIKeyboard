@@ -4,7 +4,7 @@ name: Build AI Keyboard
 on:
   workflow_dispatch:
   push:
-    branches: [native-ai-phase1]
+    branches: [native-ai-phase2]
 
 jobs:
   build:
@@ -52,11 +52,12 @@ jobs:
           mkdir -p Payload
           cp -R build/Build/Products/Debug-iphoneos/AIKeyboard.app Payload/
           test -f Payload/AIKeyboard.app/PlugIns/AIKeyboardExtension.appex/Info.plist
-          zip -qry AIKeyboard.ipa Payload
-          unzip -tq AIKeyboard.ipa
+          mkdir -p artifact
+          zip -qry artifact/AIKeyboard-Phase2.ipa Payload
+          unzip -tq artifact/AIKeyboard-Phase2.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: AIKeyboard-iPhone
-          path: AIKeyboard.ipa
+          name: AIKeyboard-Phase2-iPhone
+          path: artifact/AIKeyboard-Phase2.ipa

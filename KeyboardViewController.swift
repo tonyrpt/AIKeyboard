@@ -1,28 +1,48 @@
-
-import UIKit
+import NaturalLanguage
 import Translation
+import UIKit
 import UniformTypeIdentifiers
 
-class KeyboardViewController: UIInputViewController {
-
-    struct AIMessage: Codable {
+final class KeyboardViewController: UIInputViewController {
+    private struct LegacyMessage: Decodable {
         let message: String
         let translation: String?
         let responses: [String]
     }
 
-    private var responses: [String] = []
-    private var responseButtons: [UIButton] = []
+    private struct Input {
+        let text: String
+        let document: UUID
+        let replacesSelection: Bool
+    }
 
-    private let statusLabel = UILabel()
+    private let mainPanel = UIStackView()
+    private let diagnosticsPanel = UIStackView()
+    private let scroll = UIScrollView()
+    private let messagePanel = UIStackView()
     private let messageLabel = UILabel()
     private let translationLabel = UILabel()
-    private let modelStatusLabel = UILabel()
-    private let translationStatusLabel = UILabel()
-    private let accessStatusLabel = UILabel()
-    private var pasteRequestID: UUID?
-    private var diagnosticTask: Task<Void, Never>?
+    private let statusLabel = UILabel()
+    private let statusRow = UIStackView()
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let accessLabel = UILabel()
+    private let diagnosticLabel = UILabel()
+    private let diagnosticToggle = UIButton(type: .system)
+    private let toneButton = UIButton(type: .system)
+    private let regenerateButton = UIButton(type: .system)
+    private let clearButton = UIButton(type: .system)
+    private var replyButtons: [UIButton] = []
     private var diagnosticButtons: [UIButton] = []
+
+    private var tone = ReplyTone.natural
+    private var input: Input?
+    private var activeDocument: UUID?
+    private var replies: [SuggestedReply] = []
+    private var previousReplies: [String] = []
+    private var requestID = UUID()
+    private var task: Task<Void, Never>?
+    private var pasteLoad: Progress?
+    private let initialStatus = "Copy an incoming message and tap Paste, or use selected text."
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -31,376 +51,510 @@ class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        accessStatusLabel.text = "Full Access: \(hasFullAccess ? "On" : "Off")"
+        updateAccessLabel()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        pasteRequestID = nil
-        diagnosticTask?.cancel()
-        diagnosticTask = nil
-        diagnosticButtons.forEach { $0.isEnabled = true }
-        modelStatusLabel.text = "Foundation Models: ready to test."
-        translationStatusLabel.text = "Translation: ready to test."
-        showError("Copy text, then tap the system Paste button.")
-        statusLabel.textColor = .secondaryLabel
+        clearMessage()
+        showDiagnostics(false)
+    }
+
+    override func textDidChange(_ textInput: (any UITextInput)?) {
+        super.textDidChange(textInput)
+        clearIfDocumentChanged()
+    }
+
+    override func selectionDidChange(_ textInput: (any UITextInput)?) {
+        super.selectionDidChange(textInput)
+        clearIfDocumentChanged()
     }
 
     private func setupKeyboard() {
-
         view.backgroundColor = .systemGroupedBackground
-
-        let stack = UIStackView()
-        stack.axis = .vertical
-        stack.spacing = 8
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
         let title = UILabel()
-        title.text = "AI Reply Keyboard"
-        title.textAlignment = .center
-        title.font = .boldSystemFont(ofSize: 17)
-        stack.addArrangedSubview(title)
+        title.text = "AI Reply"
+        title.font = .preferredFont(forTextStyle: .headline)
+        title.adjustsFontForContentSizeCategory = true
 
-        let configuration = UIPasteControl.Configuration()
-        configuration.displayMode = .iconAndLabel
-        let pasteControl = UIPasteControl(configuration: configuration)
+        let globe = iconButton("globe", label: "Switch Keyboard")
+        globe.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
+        let delete = iconButton("delete.left", label: "Delete")
+        delete.addTarget(self, action: #selector(deleteCharacter), for: .touchUpInside)
+        diagnosticToggle.configuration = .borderless()
+        diagnosticToggle.configuration?.image = UIImage(systemName: "ellipsis.circle")
+        diagnosticToggle.accessibilityLabel = "Diagnostics"
+        diagnosticToggle.addTarget(self, action: #selector(toggleDiagnostics), for: .touchUpInside)
+        let toolbar = UIStackView(arrangedSubviews: [title, globe, delete, diagnosticToggle])
+        toolbar.alignment = .center
+        toolbar.spacing = 4
+
+        let pasteStyle = UIPasteControl.Configuration()
+        pasteStyle.displayMode = .iconAndLabel
+        pasteStyle.cornerStyle = .medium
+        let paste = UIPasteControl(configuration: pasteStyle)
         pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.plainText.identifier])
-        pasteControl.target = self
-        stack.addArrangedSubview(pasteControl)
+        paste.target = self
 
-        statusLabel.text = "Copy text, then tap the system Paste button."
-        statusLabel.font = .systemFont(ofSize: 12)
-        statusLabel.textAlignment = .center
-        statusLabel.numberOfLines = 0
-        stack.addArrangedSubview(statusLabel)
+        let manual = UIButton(type: .system)
+        manual.configuration = .tinted()
+        manual.configuration?.title = "Use Selected Text"
+        manual.accessibilityHint = "Type the incoming message in the compose field using your regular keyboard, then select it."
+        manual.addTarget(self, action: #selector(importSelection), for: .touchUpInside)
+        let importRow = UIStackView(arrangedSubviews: [paste, manual])
+        importRow.distribution = .fillEqually
+        importRow.spacing = 8
 
-        messageLabel.font = .systemFont(ofSize: 14)
-        messageLabel.numberOfLines = 0
-        messageLabel.textColor = .label
-        messageLabel.isHidden = true
-        stack.addArrangedSubview(messageLabel)
-
-        translationLabel.font = .systemFont(ofSize: 14)
-        translationLabel.numberOfLines = 0
-        translationLabel.textColor = .systemBlue
-        translationLabel.isHidden = true
-        stack.addArrangedSubview(translationLabel)
-
-        for _ in 0..<3 {
-
-            let button = UIButton(type: .system)
-
-            button.titleLabel?.font = .systemFont(
-                ofSize: 14,
-                weight: .medium
-            )
-
-            button.titleLabel?.numberOfLines = 3
-            button.titleLabel?.textAlignment = .center
-            button.titleLabel?.lineBreakMode = .byWordWrapping
-            button.backgroundColor = .secondarySystemGroupedBackground
-            button.layer.cornerRadius = 10
-
-            let buttonHeight = button.heightAnchor.constraint(
-                equalToConstant: 58
-            )
-            buttonHeight.priority = .defaultHigh
-            buttonHeight.isActive = true
-
-            button.addTarget(
-                self,
-                action: #selector(insertResponse(_:)),
-                for: .touchUpInside
-            )
-
-            button.isHidden = true
-            responseButtons.append(button)
-            stack.addArrangedSubview(button)
+        configureLabel(messageLabel, style: .subheadline)
+        configureLabel(translationLabel, style: .footnote)
+        translationLabel.textColor = .secondaryLabel
+        let messageTitle = UILabel()
+        configureLabel(messageTitle, style: .caption1)
+        messageTitle.textColor = .secondaryLabel
+        messageTitle.text = "Responding to"
+        configureStack(messagePanel)
+        messagePanel.spacing = 4
+        for item in [messageTitle, messageLabel, translationLabel] {
+            messagePanel.addArrangedSubview(item)
         }
 
-        let controls = UIStackView()
-        controls.axis = .horizontal
-        controls.distribution = .fillEqually
+        toneButton.configuration = .tinted()
+        toneButton.showsMenuAsPrimaryAction = true
+        updateToneMenu()
+        regenerateButton.configuration = .tinted()
+        regenerateButton.configuration?.title = "Regenerate"
+        regenerateButton.configuration?.image = UIImage(systemName: "arrow.clockwise")
+        regenerateButton.configuration?.imagePadding = 5
+        regenerateButton.addTarget(self, action: #selector(regenerate), for: .touchUpInside)
+        clearButton.configuration = .borderless()
+        clearButton.configuration?.title = "Clear"
+        clearButton.addTarget(self, action: #selector(clearMessage), for: .touchUpInside)
+        let actions = UIStackView(arrangedSubviews: [toneButton, regenerateButton, clearButton])
+        actions.spacing = 4
 
-        let globe = UIButton(type: .system)
-        globe.setTitle("🌐 Switch Keyboard", for: .normal)
+        statusRow.alignment = .center
+        statusRow.spacing = 8
+        spinner.hidesWhenStopped = true
+        configureLabel(statusLabel, style: .footnote)
+        statusRow.addArrangedSubview(spinner)
+        statusRow.addArrangedSubview(statusLabel)
 
-        globe.addTarget(
-            self,
-            action: #selector(advanceToNextInputMode),
-            for: .touchUpInside
-        )
+        configureStack(mainPanel)
+        for item in [importRow, messagePanel, actions, statusRow] {
+            mainPanel.addArrangedSubview(item)
+        }
+        for index in 0..<3 {
+            let button = UIButton(type: .system)
+            button.tag = index
+            button.addTarget(self, action: #selector(insertReply(_:)), for: .touchUpInside)
+            mainPanel.addArrangedSubview(button)
+            replyButtons.append(button)
+        }
 
-        let deleteButton = UIButton(type: .system)
-        deleteButton.setTitle("⌫ Delete", for: .normal)
+        configureStack(diagnosticsPanel)
+        configureLabel(accessLabel, style: .footnote)
+        configureLabel(diagnosticLabel, style: .footnote)
+        diagnosticsPanel.addArrangedSubview(accessLabel)
+        let model = diagnosticButton("Test Foundation Models", action: #selector(testModel))
+        let translation = diagnosticButton("Test Spanish → English", action: #selector(testTranslation))
+        diagnosticButtons = [model, translation]
+        for item in [model, translation, diagnosticLabel] {
+            diagnosticsPanel.addArrangedSubview(item)
+        }
 
-        deleteButton.addTarget(
-            self,
-            action: #selector(deleteCharacter),
-            for: .touchUpInside
-        )
+        let body = UIStackView(arrangedSubviews: [mainPanel, diagnosticsPanel])
+        configureStack(body)
+        body.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(body)
+        scroll.alwaysBounceVertical = false
 
-        controls.addArrangedSubview(globe)
-        controls.addArrangedSubview(deleteButton)
-        stack.addArrangedSubview(controls)
-
-        accessStatusLabel.font = .preferredFont(forTextStyle: .footnote)
-        stack.addArrangedSubview(accessStatusLabel)
-
-        let modelButton = UIButton(type: .system)
-        modelButton.setTitle("Test Foundation Models", for: .normal)
-        modelButton.addTarget(self, action: #selector(testFoundationModels), for: .touchUpInside)
-        stack.addArrangedSubview(modelButton)
-        modelStatusLabel.text = "Foundation Models: ready to test."
-        modelStatusLabel.numberOfLines = 0
-        stack.addArrangedSubview(modelStatusLabel)
-
-        let translateButton = UIButton(type: .system)
-        translateButton.setTitle("Test Spanish → English", for: .normal)
-        translateButton.addTarget(self, action: #selector(testTranslation), for: .touchUpInside)
-        stack.addArrangedSubview(translateButton)
-        translationStatusLabel.text = "Translation: ready to test."
-        translationStatusLabel.numberOfLines = 0
-        stack.addArrangedSubview(translationStatusLabel)
-        diagnosticButtons = [modelButton, translateButton]
-
-        let scrollView = UIScrollView()
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-
-        view.addSubview(scrollView)
-        scrollView.addSubview(stack)
-
+        let root = UIStackView(arrangedSubviews: [toolbar, scroll])
+        configureStack(root)
+        root.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(root)
         NSLayoutConstraint.activate([
-
-            scrollView.topAnchor.constraint(
-                equalTo: view.topAnchor
-            ),
-
-            scrollView.bottomAnchor.constraint(
-                equalTo: view.bottomAnchor
-            ),
-
-            scrollView.leadingAnchor.constraint(
-                equalTo: view.leadingAnchor
-            ),
-
-            scrollView.trailingAnchor.constraint(
-                equalTo: view.trailingAnchor
-            ),
-
-            stack.topAnchor.constraint(
-                equalTo: scrollView.contentLayoutGuide.topAnchor,
-                constant: 8
-            ),
-
-            stack.bottomAnchor.constraint(
-                equalTo: scrollView.contentLayoutGuide.bottomAnchor,
-                constant: -8
-            ),
-
-            stack.leadingAnchor.constraint(
-                equalTo: scrollView.contentLayoutGuide.leadingAnchor,
-                constant: 12
-            ),
-
-            stack.trailingAnchor.constraint(
-                equalTo: scrollView.contentLayoutGuide.trailingAnchor,
-                constant: -12
-            ),
-
-            stack.widthAnchor.constraint(
-                equalTo: scrollView.frameLayoutGuide.widthAnchor,
-                constant: -24
-            )
+            root.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
+            root.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4),
+            root.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            root.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            body.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            body.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -6),
+            body.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            body.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
         ])
-
-        let height = view.heightAnchor.constraint(
-            equalToConstant: 400
-        )
-
+        let height = view.heightAnchor.constraint(equalToConstant: 365)
         height.priority = .defaultHigh
         height.isActive = true
+
+        showDiagnostics(false)
+        clearMessage()
     }
 
     override func paste(itemProviders: [NSItemProvider]) {
-        let requestID = UUID()
-        pasteRequestID = requestID
+        guard diagnosticsPanel.isHidden else { return }
+        clearMessage()
+        let document = textDocumentProxy.documentIdentifier
+        activeDocument = document
+        let id = requestID
         guard let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
-            showError("Paste error: no plain text was provided.")
+            setStatus("Paste could not provide plain text.", error: true)
             return
         }
-
-        showError("Importing text…")
-        provider.loadObject(ofClass: NSString.self) { [weak self] value, error in
+        setStatus("Importing message…", loading: true)
+        pasteLoad = provider.loadObject(ofClass: NSString.self) { [weak self] value, error in
             let text = (value as? NSString).map { $0 as String }
-            let errorMessage = error?.localizedDescription
+            let failed = error != nil
             Task { @MainActor in
-                guard let self, self.pasteRequestID == requestID else { return }
-                self.pasteRequestID = nil
-                if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    self.importText(text)
-                } else {
-                    self.showError("Paste error: \(errorMessage ?? "No text was received.")")
+                guard let self, self.isCurrent(id, document: document) else { return }
+                self.pasteLoad = nil
+                guard let text, !failed else {
+                    self.setStatus("Paste could not load text. Try copying it again.", error: true)
+                    return
                 }
+                self.importMessage(text, document: document, replacesSelection: false)
             }
         }
     }
 
-    private func importText(_ text: String) {
+    @objc private func importSelection() {
+        guard let selection = textDocumentProxy.selectedText,
+              !selection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            clearMessage()
+            setStatus("Type the incoming message with your regular keyboard, switch back, then select the text and tap Use Selected Text.")
+            return
+        }
+        importMessage(selection, document: textDocumentProxy.documentIdentifier, replacesSelection: true)
+    }
 
-        let cleaned = text
-            .replacingOccurrences(of: "```json", with: "")
-            .replacingOccurrences(of: "```", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard let data = cleaned.data(using: .utf8) else {
-            showError("Paste error: unable to decode text.")
+    private func importMessage(_ text: String, document: UUID, replacesSelection: Bool) {
+        clearMessage()
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            setStatus("The imported message is empty.", error: true)
+            return
+        }
+        guard text.utf8.count <= 16_384 else {
+            setStatus("This import is too large. Copy a shorter message.", error: true)
             return
         }
 
-        if let decoded = try? JSONDecoder().decode(
-            AIMessage.self,
-            from: data
-        ), decoded.responses.count == 3 {
+        activeDocument = document
+        input = Input(text: text, document: document, replacesSelection: replacesSelection)
+        messageLabel.text = text
+        messagePanel.isHidden = false
 
-            responses = decoded.responses
-
-            messageLabel.text = "Responding to: \(decoded.message)"
-            messageLabel.isHidden = false
-
-            if let translation = decoded.translation,
-               !translation.isEmpty {
-
-                translationLabel.text =
-                    "English translation: \(translation)"
-
-                translationLabel.isHidden = false
-
-            } else {
-                translationLabel.isHidden = true
-            }
-
-            statusLabel.text = "Paste operational · three legacy replies loaded."
-
-        } else if let decoded = try? JSONDecoder().decode(
-            [String].self,
-            from: data
-        ), decoded.count == 3 {
-
-            responses = decoded
-            messageLabel.isHidden = true
-            translationLabel.isHidden = true
-
-            statusLabel.text = "Paste operational · three legacy replies loaded."
-
+        let legacyData = Data(unfenced(text).utf8)
+        if let legacy = try? JSONDecoder().decode(LegacyMessage.self, from: legacyData),
+           legacy.responses.count == 3 {
+            messageLabel.text = legacy.message
+            translationLabel.text = legacy.translation
+            translationLabel.isHidden = legacy.translation?.isEmpty != false
+            showLegacyReplies(legacy.responses)
+        } else if let legacy = try? JSONDecoder().decode([String].self, from: legacyData), legacy.count == 3 {
+            messagePanel.isHidden = true
+            showLegacyReplies(legacy)
         } else {
-
-            responses = []
-            messageLabel.text = String(text.prefix(500))
-            messageLabel.isHidden = false
-            translationLabel.text = nil
-            translationLabel.isHidden = true
-            statusLabel.text = "Paste operational · plain text received (preview up to 500 characters)."
-        }
-
-        updateButtons()
-        statusLabel.textColor = .systemGreen
-    }
-
-    @objc private func testFoundationModels() {
-        runDiagnostic(label: modelStatusLabel, name: "Foundation Models") {
-            await FoundationModelsDiagnostic.run()
+            regenerateButton.isHidden = false
+            toneButton.isHidden = false
+            clearButton.isHidden = false
+            regenerate()
         }
     }
 
-    @objc private func testTranslation() {
-        runDiagnostic(label: translationStatusLabel, name: "Translation") {
-            guard #available(iOS 26.0, *) else {
-                return "Unavailable · requires iOS 26 or later."
-            }
-            let source = Locale.Language(identifier: "es")
-            let target = Locale.Language(identifier: "en")
-            switch await LanguageAvailability().status(from: source, to: target) {
-            case .installed:
-                break
-            case .supported:
-                return "Languages are missing. Use Translation Setup in the companion app."
-            case .unsupported:
-                return "Unavailable · Spanish → English is unsupported."
-            @unknown default:
-                return "Unavailable · unrecognized language status."
-            }
-
-            do {
-                let session = TranslationSession(installedSource: source, target: target)
-                let response = try await session.translate("La reunión empieza al mediodía.")
-                return "Operational · \(response.targetText)"
-            } catch {
-                return "Error during translation · \(error.localizedDescription)"
-            }
-        }
+    private func showLegacyReplies(_ strings: [String]) {
+        replies = strings.map { SuggestedReply(text: $0) }
+        regenerateButton.isHidden = true
+        toneButton.isHidden = true
+        clearButton.isHidden = false
+        updateReplyButtons()
+        setStatus("Legacy replies loaded.")
     }
 
-    private func runDiagnostic(
-        label: UILabel,
-        name: String,
-        operation: @escaping @MainActor () async -> String
-    ) {
-        guard diagnosticTask == nil else { return }
-        diagnosticButtons.forEach { $0.isEnabled = false }
-        label.text = "\(name): checking availability and running a sample…"
-        diagnosticTask = Task { @MainActor [weak self, weak label] in
-            let result = await operation()
-            guard !Task.isCancelled, let self else { return }
-            label?.text = "\(name): \(result)"
-            self.diagnosticTask = nil
-            self.diagnosticButtons.forEach { $0.isEnabled = true }
-        }
+    private func unfenced(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("```"), trimmed.hasSuffix("```"),
+              let newline = trimmed.firstIndex(of: "\n"),
+              trimmed.distance(from: newline, to: trimmed.endIndex) > 3 else { return trimmed }
+        return String(trimmed[trimmed.index(after: newline)...].dropLast(3))
     }
 
-    private func updateButtons() {
-
-        for (index, button) in responseButtons.enumerated() {
-
-            if index < responses.count {
-
-                button.setTitle(
-                    responses[index],
-                    for: .normal
-                )
-
-                button.isHidden = false
-
-            } else {
-                button.isHidden = true
-            }
-        }
-    }
-
-    private func showError(_ message: String) {
-
-        responses = []
-        messageLabel.text = nil
-        messageLabel.isHidden = true
+    @objc private func regenerate() {
+        guard let input, input.document == textDocumentProxy.documentIdentifier else { return }
+        invalidateWork()
+        replies = []
+        updateReplyButtons()
         translationLabel.text = nil
         translationLabel.isHidden = true
-
-        updateButtons()
-
-        statusLabel.text = message
-        statusLabel.textColor = .systemOrange
-    }
-
-    @objc private func insertResponse(_ sender: UIButton) {
-
-        guard let response = sender.currentTitle else {
+        guard #available(iOS 26.0, *) else {
+            setStatus("Native replies require iOS 26 or later. Legacy replies still work.", error: true)
             return
         }
+        guard input.text.utf8.count <= 2_000 else {
+            setStatus("For AI replies, copy a shorter message (up to 2,000 UTF-8 bytes).", error: true)
+            return
+        }
+        let id = requestID
+        let tone = self.tone
+        let previous = previousReplies
+        setStatus("Detecting language…", loading: true)
+        task = Task { @MainActor [weak self] in
+            var translationIssue: String?
+            var translatedMessage: String?
+            do {
+                let language = try IncomingReplyService.detectLanguage(in: input.text)
+                let source = Locale.Language(identifier: language.rawValue)
+                let languageName = Locale.current.localizedString(forIdentifier: language.rawValue) ?? language.rawValue
+                let translator = language == .english ? nil : IncomingReplyService.translationSession(from: source)
+                if let translator {
+                    guard self?.isCurrent(id, document: input.document) == true else { return }
+                    self?.setStatus("Translating from \(languageName)…", loading: true)
+                    do {
+                        translatedMessage = try await translator.translate(input.text).targetText
+                    } catch {
+                        try Task.checkCancellation()
+                        let availability = await IncomingReplyService.translationStatus(from: source)
+                        translationIssue = "English translation unavailable. \(availability)."
+                    }
+                }
 
-        textDocumentProxy.insertText(response)
+                guard self?.isCurrent(id, document: input.document) == true else { return }
+                if let translatedMessage {
+                    self?.showTranslation(translatedMessage)
+                }
+                self?.setStatus("Generating \(languageName) replies…", loading: true)
+                var choices = try await IncomingReplyService.generate(
+                    message: input.text, language: language, tone: tone, previous: previous
+                )
+                if let translator, translationIssue == nil {
+                    guard self?.isCurrent(id, document: input.document) == true else { return }
+                    self?.setStatus("Translating replies into English…", loading: true)
+                    for index in choices.indices {
+                        try Task.checkCancellation()
+                        do {
+                            choices[index].english = try await translator.translate(choices[index].text).targetText
+                        } catch {
+                            try Task.checkCancellation()
+                            translationIssue = "Some English reply translations could not be loaded."
+                        }
+                    }
+                }
+                guard let self, self.isCurrent(id, document: input.document) else { return }
+                self.task = nil
+                self.replies = choices
+                self.previousReplies = choices.map(\.text)
+                self.updateReplyButtons()
+                let insertHint = input.replacesSelection
+                    ? "Tap a reply to replace the selected text."
+                    : "Tap a reply to insert it."
+                self.setStatus([translationIssue, insertHint].compactMap { $0 }.joined(separator: " "))
+            } catch {
+                guard let self, self.isCurrent(id, document: input.document) else { return }
+                self.task = nil
+                self.setStatus(
+                    [error.localizedDescription, translationIssue].compactMap { $0 }.joined(separator: " "),
+                    error: true
+                )
+            }
+        }
+    }
+
+    @objc private func insertReply(_ button: UIButton) {
+        guard let input, replies.indices.contains(button.tag) else { return }
+        let proxy = textDocumentProxy
+        guard proxy.documentIdentifier == input.document else {
+            clearMessage()
+            return
+        }
+        if input.replacesSelection, proxy.selectedText != input.text {
+            setStatus("The selection changed. Select the original text again before inserting.", error: true)
+            return
+        }
+        proxy.insertText(replies[button.tag].text)
+        if input.replacesSelection {
+            clearMessage()
+        }
     }
 
     @objc private func deleteCharacter() {
         textDocumentProxy.deleteBackward()
+    }
+
+    private func clearIfDocumentChanged() {
+        if let activeDocument, activeDocument != textDocumentProxy.documentIdentifier {
+            clearMessage()
+        }
+    }
+
+    private func isCurrent(_ id: UUID, document: UUID) -> Bool {
+        requestID == id && textDocumentProxy.documentIdentifier == document && !Task.isCancelled
+    }
+
+    private func invalidateWork() {
+        requestID = UUID()
+        task?.cancel()
+        task = nil
+        pasteLoad?.cancel()
+        pasteLoad = nil
+    }
+
+    @objc private func clearMessage() {
+        invalidateWork()
+        scroll.setContentOffset(.zero, animated: false)
+        activeDocument = nil
+        input = nil
+        replies = []
+        previousReplies = []
+        messageLabel.text = nil
+        messagePanel.isHidden = true
+        translationLabel.text = nil
+        translationLabel.isHidden = true
+        toneButton.isHidden = true
+        regenerateButton.isHidden = true
+        clearButton.isHidden = true
+        updateReplyButtons()
+        setStatus(initialStatus)
+    }
+
+    private func showTranslation(_ text: String) {
+        translationLabel.text = "English: \(text)"
+        translationLabel.isHidden = false
+    }
+
+    private func setStatus(_ text: String, loading: Bool = false, error: Bool = false) {
+        statusLabel.text = text
+        statusLabel.textColor = error ? .systemRed : .secondaryLabel
+        if loading {
+            spinner.startAnimating()
+        } else {
+            spinner.stopAnimating()
+        }
+        regenerateButton.isEnabled = !loading
+    }
+
+    private func updateToneMenu() {
+        toneButton.configuration?.title = tone.rawValue
+        toneButton.configuration?.image = UIImage(systemName: "chevron.down")
+        toneButton.configuration?.imagePlacement = .trailing
+        toneButton.configuration?.imagePadding = 5
+        toneButton.accessibilityLabel = "Reply tone, \(tone.rawValue)"
+        toneButton.menu = UIMenu(title: "Reply tone", children: ReplyTone.allCases.map { option in
+            UIAction(title: option.rawValue, state: option == tone ? .on : .off) { [weak self] _ in
+                guard let self, self.tone != option else { return }
+                self.tone = option
+                self.updateToneMenu()
+                self.regenerate()
+            }
+        })
+    }
+
+    private func updateReplyButtons() {
+        for (index, button) in replyButtons.enumerated() {
+            guard replies.indices.contains(index) else {
+                button.isHidden = true
+                button.configuration = nil
+                button.accessibilityLabel = nil
+                continue
+            }
+            let reply = replies[index]
+            var configuration = UIButton.Configuration.filled()
+            configuration.baseBackgroundColor = .secondarySystemGroupedBackground
+            configuration.baseForegroundColor = .label
+            configuration.cornerStyle = .medium
+            configuration.title = reply.text
+            configuration.subtitle = reply.english.map { "English: \($0)" }
+            configuration.titleAlignment = .leading
+            configuration.titleLineBreakMode = .byWordWrapping
+            configuration.subtitleLineBreakMode = .byWordWrapping
+            configuration.image = UIImage(systemName: "arrow.up.left")
+            configuration.imagePlacement = .trailing
+            configuration.imagePadding = 8
+            configuration.contentInsets = NSDirectionalEdgeInsets(top: 9, leading: 12, bottom: 9, trailing: 12)
+            button.configuration = configuration
+            button.contentHorizontalAlignment = .fill
+            button.accessibilityLabel = [reply.text, configuration.subtitle].compactMap { $0 }.joined(separator: ". ")
+            button.accessibilityHint = "Inserts this reply into the current field."
+            button.isHidden = false
+        }
+    }
+
+    @objc private func toggleDiagnostics() {
+        clearMessage()
+        showDiagnostics(diagnosticsPanel.isHidden)
+    }
+
+    private func showDiagnostics(_ visible: Bool) {
+        diagnosticsPanel.isHidden = !visible
+        mainPanel.isHidden = visible
+        diagnosticToggle.configuration?.image = UIImage(systemName: visible ? "xmark.circle" : "ellipsis.circle")
+        diagnosticToggle.accessibilityLabel = visible ? "Close Diagnostics" : "Diagnostics"
+        diagnosticLabel.text = "Run a sample to check this keyboard process."
+        diagnosticButtons.forEach { $0.isEnabled = true }
+        updateAccessLabel()
+    }
+
+    private func updateAccessLabel() {
+        accessLabel.text = "Keyboard diagnostics · Full Access \(hasFullAccess ? "on" : "off")"
+    }
+
+    @objc private func testModel() {
+        runDiagnostic("Foundation Models") { await FoundationModelsDiagnostic.run() }
+    }
+
+    @objc private func testTranslation() {
+        runDiagnostic("Translation") {
+            guard #available(iOS 26.0, *) else { return "Requires iOS 26 or later." }
+            let source = Locale.Language(identifier: "es")
+            let availability = await IncomingReplyService.translationStatus(from: source)
+            do {
+                let response = try await IncomingReplyService.translationSession(from: source)
+                    .translate("La reunión empieza al mediodía.")
+                return "\(availability). Direct translation succeeded: \(response.targetText)"
+            } catch {
+                return "\(availability). Direct translation failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func runDiagnostic(_ name: String, operation: @escaping @MainActor () async -> String) {
+        invalidateWork()
+        let id = requestID
+        diagnosticLabel.text = "\(name): running sample…"
+        diagnosticButtons.forEach { $0.isEnabled = false }
+        task = Task { @MainActor [weak self] in
+            let result = await operation()
+            guard let self, self.requestID == id, !Task.isCancelled else { return }
+            self.diagnosticLabel.text = "\(name): \(result)"
+            self.diagnosticButtons.forEach { $0.isEnabled = true }
+            self.task = nil
+        }
+    }
+
+    private func configureStack(_ stack: UIStackView) {
+        stack.axis = .vertical
+        stack.spacing = 8
+    }
+
+    private func configureLabel(_ label: UILabel, style: UIFont.TextStyle) {
+        label.font = .preferredFont(forTextStyle: style)
+        label.adjustsFontForContentSizeCategory = true
+        label.numberOfLines = 0
+    }
+
+    private func diagnosticButton(_ title: String, action: Selector) -> UIButton {
+        let button = UIButton(type: .system)
+        button.configuration = .tinted()
+        button.configuration?.title = title
+        button.addTarget(self, action: action, for: .touchUpInside)
+        return button
+    }
+
+    private func iconButton(_ symbol: String, label: String) -> UIButton {
+        let button = UIButton(type: .system)
+        button.configuration = .borderless()
+        button.configuration?.image = UIImage(systemName: symbol)
+        button.accessibilityLabel = label
+        button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        return button
     }
 }

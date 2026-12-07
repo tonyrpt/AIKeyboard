@@ -12,31 +12,16 @@ struct AIKeyboardApp: App {
 }
 
 struct ContentView: View {
-    @State private var modelStatus = "Ready to test."
-    @State private var isTestingModel = false
     @State private var keyboardTestField = ""
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Foundation Models · Companion App") {
-                    Button("Test Foundation Models") {
-                        isTestingModel = true
-                        modelStatus = "Checking availability and running a sample…"
-                        Task { @MainActor in
-                            modelStatus = await FoundationModelsDiagnostic.run()
-                            isTestingModel = false
-                        }
-                    }
-                    .disabled(isTestingModel)
-                    Text(modelStatus)
-                }
-
                 Section("Translation Setup") {
                     if #available(iOS 26.0, *) {
                         TranslationSetupView()
                     } else {
-                        Text("The keyboard translation test requires iOS 26 or later.")
+                        Text("Keyboard translation requires iOS 26 or later.")
                     }
                 }
 
@@ -48,43 +33,95 @@ struct ContentView: View {
                     }
                     TextField("Keyboard test field", text: $keyboardTestField)
                 }
+
+                NavigationLink("Diagnostics") {
+                    DiagnosticsView()
+                }
             }
             .navigationTitle("AI Reply Keyboard")
         }
     }
 }
 
+private struct DiagnosticsView: View {
+    @State private var status = "Ready to test."
+    @State private var isTesting = false
+
+    var body: some View {
+        Form {
+            Section("Foundation Models · Companion App") {
+                Button("Test Foundation Models") {
+                    isTesting = true
+                    status = "Checking availability and running a sample…"
+                    Task { @MainActor in
+                        status = await FoundationModelsDiagnostic.run()
+                        isTesting = false
+                    }
+                }
+                .disabled(isTesting)
+                Text(status)
+            }
+            Text("To test the extension, open the keyboard and tap the ellipsis in its toolbar.")
+        }
+        .navigationTitle("Diagnostics")
+    }
+}
+
 @available(iOS 26.0, *)
 private struct TranslationSetupView: View {
     @State private var configuration: TranslationSession.Configuration?
-    @State private var status = "Prepare Spanish and English before testing keyboard translation."
+    @State private var languages = ["es"]
+    @State private var source = "es"
+    @State private var status = "Download languages you want to translate into English."
     @State private var isPreparing = false
 
     var body: some View {
-        Button("Prepare Spanish → English") {
-            isPreparing = true
-            status = "Checking languages. Approve the system download if asked."
-            if configuration == nil {
-                configuration = .init(
-                    source: Locale.Language(identifier: "es"),
-                    target: Locale.Language(identifier: "en")
-                )
-            } else {
-                configuration?.invalidate()
+        Group {
+            Picker("Incoming language", selection: $source) {
+                ForEach(languages, id: \.self) { identifier in
+                    Text(Locale.current.localizedString(forIdentifier: identifier) ?? identifier)
+                        .tag(identifier)
+                }
+            }
+            .disabled(isPreparing)
+            Button("Prepare for English translation") {
+                isPreparing = true
+                status = "Checking languages. Approve the system download if asked."
+                let language = Locale.Language(identifier: source)
+                if var existing = configuration, existing.source == language {
+                    existing.invalidate()
+                    configuration = existing
+                } else {
+                    configuration = .init(source: language, target: Locale.Language(identifier: "en"))
+                }
+            }
+            .disabled(isPreparing)
+            .translationTask(configuration) { session in
+                do {
+                    try await session.prepareTranslation()
+                    status = await session.isReady
+                        ? "The selected language and English are ready on this device."
+                        : "Languages are still preparing. Try again after the download."
+                } catch {
+                    status = "Translation setup error · \(error.localizedDescription)"
+                }
+                isPreparing = false
+            }
+            Text(status)
+        }
+        .task {
+            let supported = await LanguageAvailability().supportedLanguages
+            let identifiers = Set(supported.map(\.minimalIdentifier)).filter { $0 != "en" }
+            if !identifiers.isEmpty {
+                languages = identifiers.sorted {
+                    let first = Locale.current.localizedString(forIdentifier: $0) ?? $0
+                    let second = Locale.current.localizedString(forIdentifier: $1) ?? $1
+                    return first.localizedStandardCompare(second) == .orderedAscending
+                }
+                if !languages.contains(source) {
+                    source = languages[0]
+                }
             }
         }
-        .disabled(isPreparing)
-        .translationTask(configuration) { session in
-            do {
-                try await session.prepareTranslation()
-                status = await session.isReady
-                    ? "Spanish → English is ready on this device."
-                    : "Languages are still preparing. Try again after the download."
-            } catch {
-                status = "Translation setup error · \(error.localizedDescription)"
-            }
-            isPreparing = false
-        }
-        Text(status)
     }
 }
