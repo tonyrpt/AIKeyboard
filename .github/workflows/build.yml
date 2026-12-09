@@ -82,4 +82,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: AIKeyboard-Phase3-iPhone
-          path: artifact/AIKeyboard-ConversationDiagnostics.ipa
+          path: artifact/AIKeyboard-Phase3.ipa
+          if-no-files-found: error

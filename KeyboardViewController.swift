@@ -37,6 +37,7 @@ final class KeyboardViewController: UIInputViewController {
     private var pendingDraft: DraftSnapshot?
     private var draftResult: String?
     private var deleteTask: Task<Void, Never>?
+    private var deleteDocument: UUID?
     private var repeatedDelete = false
     private let contextMenu = UIButton(type: .system)
     private let confirmContext = UIButton(type: .system)
@@ -623,6 +624,7 @@ final class KeyboardViewController: UIInputViewController {
         stopDeleting()
         repeatedDelete = false
         let document = textDocumentProxy.documentIdentifier
+        deleteDocument = document
         deleteTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(360))
             var count = 0
@@ -636,8 +638,11 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     @objc private func finishDeleting() {
+        let document = deleteDocument
         stopDeleting()
-        if !repeatedDelete { textDocumentProxy.deleteBackward() }
+        if !repeatedDelete, document == nil || document == textDocumentProxy.documentIdentifier {
+            textDocumentProxy.deleteBackward()
+        }
         repeatedDelete = false
     }
 
