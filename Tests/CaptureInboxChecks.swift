@@ -15,6 +15,7 @@ struct CaptureInboxChecks {
         defer { try? FileManager.default.removeItem(at: directory) }
         let inbox = CaptureInbox(directory: directory)
         let start = Date(timeIntervalSince1970: 1_800_000_000)
+        checkSenderSelection(start: start)
         precondition(CaptureInbox.isSignerRemap(CaptureInbox.groupIdentifier + ".A1BC2345DE"))
         precondition(!CaptureInbox.isSignerRemap(CaptureInbox.groupIdentifier))
         precondition(!CaptureInbox.isSignerRemap("group.com.unrelated.A1BC2345DE"))
@@ -63,6 +64,32 @@ struct CaptureInboxChecks {
         try testSenderGrouping(inbox: inbox)
         testDocumentTrace()
         print("Capture inbox checks passed.")
+    }
+
+    private static func checkSenderSelection(start: Date) {
+        func capture(_ text: String, address: String?, time: TimeInterval) -> CapturedMessage {
+            CapturedMessage(id: UUID(), text: text, senderName: "Same Display Name",
+                            senderAddress: address, receivedAt: start.addingTimeInterval(time),
+                            routes: [.senderFilter], contactName: "Same Contact Name")
+        }
+        let first = capture("First from confirmed sender", address: "+1 (555) 0100", time: 1)
+        let other = capture("Different sender", address: "+1 (555) 0200", time: 2)
+        let second = capture("Second from confirmed sender", address: "+1-555-0100", time: 3)
+        let unknown = capture("Missing address", address: nil, time: 4)
+        let email = capture("Same label, email address", address: "same@example.com", time: 5)
+        let newest = capture("New arrival from confirmed sender", address: " +15550100 ", time: 6)
+        let interleaved = [email, unknown, second, other, first]
+        let sender = first.senderGroup
+        precondition(CaptureSelection.messages(in: interleaved, for: sender).map(\.id) == [first.id, second.id])
+        precondition(CaptureSelection.messages(in: interleaved + [newest], for: sender).last?.id == newest.id)
+        precondition(CaptureSelection.messages(in: interleaved, for: other.senderGroup).map(\.id) == [other.id])
+        precondition(CaptureSelection.messages(in: interleaved, for: unknown.senderGroup).map(\.id) == [unknown.id])
+        let approved: Set<UUID> = [first.id, other.id, unknown.id, email.id, newest.id]
+        let context = CaptureSelection.earlierMessages(in: interleaved + [newest], before: second, confirmedIDs: approved)
+        precondition(context.map(\.id) == [first.id])
+        precondition(CaptureSelection.earlierMessages(in: interleaved, before: second, confirmedIDs: []).isEmpty)
+        precondition(CaptureSelection.earlierMessages(in: interleaved, before: other, confirmedIDs: approved).isEmpty)
+        precondition(CaptureSelection.earlierMessages(in: interleaved, before: unknown, confirmedIDs: approved).isEmpty)
     }
 
     @MainActor

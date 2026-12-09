@@ -44,6 +44,7 @@ targets:
       - FoundationModelsDiagnostic.swift
       - IncomingReplyService.swift
       - ReplyQuality.swift
+      - DraftSupport.swift
       - CaptureInbox.swift
       - CaptureInboxStorage.swift
       - CaptureStorageDiagnostics.swift

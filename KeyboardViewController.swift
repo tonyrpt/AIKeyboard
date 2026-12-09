@@ -19,19 +19,13 @@ final class KeyboardViewController: UIInputViewController {
         let capture: CapturedMessage?
     }
 
-    private struct DraftSnapshot: Equatable {
-        let document: UUID
-        let selection: String?
-        let before: String?
-        let after: String?
-    }
-
     private let modeControl = UISegmentedControl(items: ["Reply", "Translate", "Rewrite"])
     private let draftPanel = UIStackView()
     private let draftTarget = UIButton(type: .system)
     private let draftRewrite = UIButton(type: .system)
     private let draftApply = UIButton(type: .system)
     private let draftStatus = UILabel()
+    private let draftSource = UILabel()
     private let draftPreview = UILabel()
     private var draftLanguages = ["en", "es"]
     private var pendingDraft: DraftSnapshot?
@@ -53,6 +47,8 @@ final class KeyboardViewController: UIInputViewController {
     private let inboxRows = UIStackView()
     private let inboxStatus = UILabel()
     private var selectedSender: CaptureSenderGroup?
+    private var displayedCaptures: [CapturedMessage]?
+    private var inboxRefreshTask: Task<Void, Never>?
     private var observedDocument: UUID?
     private var trace = DocumentIdentityTrace.load()
     private var traceTask: Task<Void, Never>?
@@ -123,6 +119,8 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         stopDeleting()
+        inboxRefreshTask?.cancel()
+        inboxRefreshTask = nil
         invalidateWork()
     }
 
@@ -324,30 +322,45 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     @objc private func refreshInbox() {
-        removeInboxRows()
+        refreshInbox(force: true)
+    }
+
+    private func refreshInbox(force: Bool) {
         do {
             let messages = try CaptureInbox().recent()
             let document = textDocumentProxy.documentIdentifier
             if let selectedSender {
-                let candidates = messages.filter { $0.senderGroup == selectedSender }
+                let candidates = CaptureSelection.messages(in: messages, for: selectedSender)
+                guard force || displayedCaptures != candidates else { return }
+                displayedCaptures = candidates
+                removeInboxRows()
+                if let capture = input?.capture, !candidates.contains(where: { $0.id == capture.id }) {
+                    clearMessage()
+                    self.selectedSender = selectedSender
+                    displayedCaptures = candidates
+                    startInboxRefresh()
+                }
+                let highlightedID = input?.capture?.id ?? candidates.last?.id
                 inboxStatus.text = candidates.isEmpty
                     ? "These captures expired or were cleared."
-                    : "Choose the capture time for this conversation. Sender matches can come from other chats."
+                    : "Captures from this sender can come from different chats. Tap the message to answer."
                 addInboxButton(title: "All Senders") { [weak self] in
-                    self?.selectedSender = nil
+                    self?.clearMessage()
                     self?.refreshInbox()
                 }
                 for message in candidates {
                     let id = message.id
                     let time = message.receivedAt.formatted(date: .omitted, time: .standard)
-                    addInboxButton(title: time, subtitle: message.senderLabel) { [weak self] in
+                    let label = id == highlightedID ? "\(time) · \(input?.capture?.id == id ? "Responding to" : "Newest")" : time
+                    addInboxButton(title: message.text, subtitle: label, selected: id == highlightedID) { [weak self] in
                         self?.chooseCapture(id, document: document)
                     }
                 }
             } else {
+                removeInboxRows()
                 inboxStatus.text = messages.isEmpty
                     ? "No recent captures. Set up the Shortcuts automations in the companion app."
-                    : "Choose a sender, then confirm a capture. Message text remains hidden until you choose."
+                    : "Choose a sender to review recent captures."
                 let groups = Dictionary(grouping: messages, by: \.senderGroup)
                 var shown = Set<CaptureSenderGroup>()
                 for message in messages where shown.insert(message.senderGroup).inserted {
@@ -359,26 +372,44 @@ final class KeyboardViewController: UIInputViewController {
                     let subtitle = [detail, count].compactMap { $0 }.joined(separator: " · ")
                     addInboxButton(title: label.senderLabel, subtitle: subtitle) { [weak self] in
                         guard let self, self.textDocumentProxy.documentIdentifier == document else { return }
+                        self.clearMessage()
                         self.selectedSender = key
                         self.refreshInbox()
+                        self.startInboxRefresh()
                     }
                 }
             }
         } catch {
+            removeInboxRows()
+            displayedCaptures = nil
             inboxStatus.text = "Inbox unavailable. \(CaptureStorageDiagnostics.describe(error)) Open ⋯ for storage diagnostics."
         }
     }
 
-    private func addInboxButton(title: String, subtitle: String? = nil, action: @escaping () -> Void) {
+    private func startInboxRefresh() {
+        guard inboxRefreshTask == nil else { return }
+        inboxRefreshTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                guard let self else { return }
+                self.refreshInbox(force: false)
+            }
+        }
+    }
+
+    private func addInboxButton(title: String, subtitle: String? = nil, selected: Bool = false,
+                                action: @escaping () -> Void) {
         let button = UIButton(type: .system)
         var style = UIButton.Configuration.tinted()
         style.title = title
         style.subtitle = subtitle
         style.titleAlignment = .leading
-        style.image = UIImage(systemName: "chevron.right")
+        style.titleLineBreakMode = .byWordWrapping
+        style.image = UIImage(systemName: selected ? "checkmark.circle.fill" : "chevron.right")
         style.imagePlacement = .trailing
         style.imagePadding = 8
         button.configuration = style
+        if selected { button.accessibilityTraits.insert(.selected) }
         button.contentHorizontalAlignment = .fill
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
         inboxRows.addArrangedSubview(button)
@@ -405,6 +436,12 @@ final class KeyboardViewController: UIInputViewController {
             }
             importMessage(item.text, document: document,
                           replacesSelection: false, capturedSender: item.senderLabel, capture: item)
+            self.selectedSender = selectedSender
+            inboxPanel.isHidden = false
+            refreshInbox()
+            startInboxRefresh()
+            view.layoutIfNeeded()
+            scroll.scrollRectToVisible(messagePanel.convert(messagePanel.bounds, to: scroll), animated: true)
         } catch {
             refreshInbox()
             setStatus("The capture could not be opened.", error: true)
@@ -531,7 +568,12 @@ final class KeyboardViewController: UIInputViewController {
         let id = requestID
         let tone = self.tone
         let previous = previousReplies
-        let context = confirmedContext.sorted { $0.receivedAt < $1.receivedAt }.map(\.text)
+        let context = input.capture.map { primary in
+            CaptureSelection.earlierMessages(
+                in: (try? CaptureInbox().recent()) ?? [], before: primary,
+                confirmedIDs: Set(confirmedContext.map(\.id))
+            ).map(\.text)
+        } ?? []
         setStatus("Detecting language…", loading: true)
         task = Task { @MainActor [weak self] in
             var translationIssue: String?
@@ -677,14 +719,20 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     @objc private func clearAndRefresh() {
+        let sender = selectedSender
         clearMessage()
+        selectedSender = sender
         refreshInbox()
+        if sender != nil { startInboxRefresh() }
     }
 
     private func clearMessage() {
         invalidateWork()
         scroll.setContentOffset(.zero, animated: false)
         activeDocument = nil
+        inboxRefreshTask?.cancel()
+        inboxRefreshTask = nil
+        displayedCaptures = nil
         selectedSender = nil
         input = nil
         confirmedContext = []
@@ -755,6 +803,9 @@ final class KeyboardViewController: UIInputViewController {
     private func setupDraftPanel() {
         configureStack(draftPanel)
         configureLabel(draftStatus, style: .footnote)
+        configureLabel(draftSource, style: .footnote)
+        draftSource.textColor = .secondaryLabel
+        draftSource.numberOfLines = 4
         configureLabel(draftPreview, style: .body)
         for button in [draftTarget, draftRewrite, draftApply] { button.configuration = .tinted() }
         draftTarget.configuration?.title = "Translate Into…"
@@ -765,7 +816,7 @@ final class KeyboardViewController: UIInputViewController {
             UIAction(title: option.rawValue) { [weak self] _ in self?.startDraft(rewrite: option) }
         })
         draftApply.addTarget(self, action: #selector(applyDraft), for: .touchUpInside)
-        for item in [draftStatus, draftTarget, draftRewrite, draftPreview, draftApply] {
+        for item in [draftStatus, draftSource, draftTarget, draftRewrite, draftPreview, draftApply] {
             draftPanel.addArrangedSubview(item)
         }
         updateTranslationMenu()
@@ -781,7 +832,7 @@ final class KeyboardViewController: UIInputViewController {
             Task { @MainActor [weak self] in
                 let languages = await LanguageAvailability().supportedLanguages
                 guard let self, !languages.isEmpty else { return }
-                self.draftLanguages = Array(Set(languages.map(\.minimalIdentifier)))
+                self.draftLanguages = Array(Set(languages.map { DraftTranslationLanguage.normalized($0.minimalIdentifier) }))
                 self.updateTranslationMenu()
             }
         }
@@ -813,13 +864,30 @@ final class KeyboardViewController: UIInputViewController {
         let translating = modeControl.selectedSegmentIndex == 1
         draftTarget.isHidden = !translating
         draftRewrite.isHidden = translating
-        draftStatus.text = translating
-            ? "Select draft text to replace it. With no selection, translate visible text before the cursor and insert the result there."
-            : "Select the draft text you want to rewrite."
+        if modeControl.selectedSegmentIndex == 0 {
+            draftSource.text = nil
+            return
+        }
+        showDraftSource(draftSnapshot())
+    }
+
+    private func showDraftSource(_ snapshot: DraftSnapshot) {
+        let text = snapshot.source
+        let hasSource = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        draftSource.text = hasSource ? text : nil
+        draftSource.isHidden = !hasSource
+        draftTarget.isEnabled = hasSource
+        draftRewrite.isEnabled = hasSource
+        draftStatus.text = !hasSource ? "Type a draft to get started." : snapshot.selectedSource == nil
+            ? "Visible draft text · iOS may provide only part of the draft."
+            : "Selected draft text"
     }
 
     private func invalidateChangedDraft() {
-        guard let pendingDraft, draftSnapshot() != pendingDraft else { return }
+        guard modeControl.selectedSegmentIndex != 0, diagnosticsPanel.isHidden else { return }
+        let snapshot = draftSnapshot()
+        guard let pendingDraft else { showDraftSource(snapshot); return }
+        guard snapshot != pendingDraft else { return }
         invalidateWork()
         resetDraft()
         draftStatus.text = "The draft or selection changed. Generate a new preview."
@@ -833,9 +901,9 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         let snapshot = draftSnapshot()
-        let sourceText = snapshot.selection ?? (rewrite == nil ? snapshot.before : nil)
-        guard let sourceText, !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            draftStatus.text = "Select some draft text and try again."
+        let sourceText = snapshot.source
+        guard !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            draftStatus.text = "Type a draft and try again."
             return
         }
         guard sourceText.utf8.count <= 2_000 else {
@@ -847,42 +915,26 @@ final class KeyboardViewController: UIInputViewController {
         draftStatus.text = rewrite == nil ? "Translating…" : "Rewriting…"
         task = Task { @MainActor [weak self] in
             do {
-                let result: String
+                let result: String?
                 if let rewrite {
                     result = try await IncomingReplyService.rewrite(sourceText, option: rewrite)
                 } else if let target {
-                    let detected = try IncomingReplyService.detectLanguage(in: sourceText)
-                    let source = Locale.Language(identifier: detected.rawValue)
-                    let destination = Locale.Language(identifier: target)
-                    guard source.minimalIdentifier != destination.minimalIdentifier else {
-                        throw IncomingReplyService.ReplyError.unavailable("The draft is already in the target language.")
-                    }
-                    let status = await LanguageAvailability().status(from: source, to: destination)
-                    switch status {
-                    case .installed: break
-                    case .supported:
-                        throw IncomingReplyService.ReplyError.unavailable(
-                            "Prepare this language pair in the companion app for offline translation."
-                        )
-                    case .unsupported:
-                        throw IncomingReplyService.ReplyError.unavailable("Apple Translation does not support this language pair.")
-                    @unknown default:
-                        throw IncomingReplyService.ReplyError.unavailable("Translation availability is unknown.")
-                    }
-                    try Task.checkCancellation()
-                    let session = TranslationSession(installedSource: source, target: destination)
-                    result = try await session.translate(sourceText).targetText
+                    result = try await IncomingReplyService.translateDraft(sourceText, to: target)
                 } else { return }
                 guard let self, self.isCurrent(id, document: snapshot.document) else { return }
                 guard self.draftSnapshot() == snapshot else { self.invalidateChangedDraft(); return }
                 self.task = nil
+                guard let result else {
+                    self.draftStatus.text = "No meaningful improvement needed."
+                    return
+                }
                 self.draftResult = result
                 self.draftPreview.text = result
                 self.draftPreview.isHidden = false
-                self.draftApply.configuration?.title = snapshot.selection == nil ? "Insert Translation" : "Replace Selection"
-                self.draftApply.isHidden = false
-                self.draftStatus.text = snapshot.selection == nil
-                    ? "Review the translation before inserting at the cursor."
+                self.draftApply.configuration?.title = "Replace Selection"
+                self.draftApply.isHidden = snapshot.selectedSource == nil
+                self.draftStatus.text = snapshot.selectedSource == nil
+                    ? "Preview only · iOS may provide just part of the draft."
                     : "Review the preview."
             } catch {
                 guard let self, self.isCurrent(id, document: snapshot.document) else { return }
@@ -894,7 +946,7 @@ final class KeyboardViewController: UIInputViewController {
 
     @objc private func applyDraft() {
         guard let pendingDraft, let draftResult else { return }
-        guard draftSnapshot() == pendingDraft else { invalidateChangedDraft(); return }
+        guard pendingDraft.canReplace(in: draftSnapshot()) else { invalidateChangedDraft(); return }
         resetDraft()
         textDocumentProxy.insertText(draftResult)
     }

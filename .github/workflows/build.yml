@@ -4,7 +4,7 @@ name: Build AI Keyboard
 on:
   workflow_dispatch:
   push:
-    branches: [phase3-ai-enhancements]
+    branches: [phase3.1-quality-and-fixes]
 
 jobs:
   build:
@@ -27,7 +27,7 @@ jobs:
 
       - name: Test reply quality rules
         run: |
-          swiftc -swift-version 5 ReplyQuality.swift Tests/ReplyQualityChecks.swift -o "$RUNNER_TEMP/reply-checks"
+          swiftc -swift-version 5 ReplyQuality.swift DraftSupport.swift Tests/ReplyQualityChecks.swift -o "$RUNNER_TEMP/reply-checks"
           "$RUNNER_TEMP/reply-checks"
 
       - name: Generate Xcode project
@@ -75,12 +75,12 @@ jobs:
               "$RUNNER_TEMP/capture-entitlements.plist" | grep -Fx group.com.aireply.app.automatic-context
           done
           mkdir -p artifact
-          zip -qry artifact/AIKeyboard-Phase3.ipa Payload
-          unzip -tq artifact/AIKeyboard-Phase3.ipa
+          zip -qry artifact/AIKeyboard-Phase3.1.ipa Payload
+          unzip -tq artifact/AIKeyboard-Phase3.1.ipa
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: AIKeyboard-Phase3-iPhone
-          path: artifact/AIKeyboard-Phase3.ipa
+          name: AIKeyboard-Phase3.1-iPhone
+          path: artifact/AIKeyboard-Phase3.1.ipa
           if-no-files-found: error

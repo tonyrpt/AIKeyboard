@@ -5,7 +5,7 @@ enum CaptureRoute: String, Codable {
     case spaceFilter
 }
 
-struct CapturedMessage: Codable, Identifiable {
+struct CapturedMessage: Codable, Equatable, Identifiable {
     let id: UUID
     let text: String
     var senderName: String?
@@ -23,6 +23,22 @@ struct CapturedMessage: Codable, Identifiable {
 enum CaptureSenderGroup: Hashable {
     case address(String)
     case unidentified(UUID)
+}
+
+enum CaptureSelection {
+    static func messages(in inbox: [CapturedMessage], for sender: CaptureSenderGroup) -> [CapturedMessage] {
+        // An unresolved address is safe to use only for that individual capture.
+        inbox.filter { $0.senderGroup == sender }.sorted { $0.receivedAt < $1.receivedAt }
+    }
+
+    static func earlierMessages(
+        in inbox: [CapturedMessage], before primary: CapturedMessage, confirmedIDs: Set<UUID>
+    ) -> [CapturedMessage] {
+        guard case .address = primary.senderGroup else { return [] }
+        return messages(in: inbox, for: primary.senderGroup).filter {
+            $0.receivedAt < primary.receivedAt && confirmedIDs.contains($0.id)
+        }
+    }
 }
 
 enum CaptureSenderIdentity {
