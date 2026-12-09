@@ -707,6 +707,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func updateContextMenu() {
         contextPreview.text = contextCandidate?.text
+        contextPreview.accessibilityHint = "Confirm only if this earlier message belongs with the reply you're drafting."
         contextPreview.isHidden = contextCandidate == nil
         confirmContext.isHidden = contextCandidate == nil
         confirmContext.isEnabled = contextCandidate != nil
@@ -734,6 +735,12 @@ final class KeyboardViewController: UIInputViewController {
     @objc private func addConfirmedContext() {
         guard let candidate = contextCandidate, let input,
               textDocumentProxy.documentIdentifier == input.document else { return }
+        guard let current = try? CaptureInbox().recent(), current.contains(where: { $0.id == candidate.id }) else {
+            contextCandidate = nil
+            updateContextMenu()
+            setStatus("That context message expired or was cleared.", error: true)
+            return
+        }
         confirmedContext.append(candidate)
         contextCandidate = nil
         updateContextMenu()
@@ -869,7 +876,9 @@ final class KeyboardViewController: UIInputViewController {
                 self.draftPreview.isHidden = false
                 self.draftApply.configuration?.title = snapshot.selection == nil ? "Insert Translation" : "Replace Selection"
                 self.draftApply.isHidden = false
-                self.draftStatus.text = "Review the preview."
+                self.draftStatus.text = snapshot.selection == nil
+                    ? "Review the translation before inserting at the cursor."
+                    : "Review the preview."
             } catch {
                 guard let self, self.isCurrent(id, document: snapshot.document) else { return }
                 self.task = nil

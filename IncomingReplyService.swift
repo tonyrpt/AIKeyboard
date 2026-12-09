@@ -104,7 +104,7 @@ enum IncomingReplyService {
         guard model.supportsLocale(locale) else {
             throw ReplyError.unavailable("Foundation Models does not support the detected language.")
         }
-        let name = Locale(identifier: "en").localizedString(forIdentifier: language.rawValue) ?? language.rawValue
+        let languageName = Locale(identifier: "en").localizedString(forIdentifier: language.rawValue) ?? language.rawValue
         let instructions = ReplyQuality.instructions + "\nLanguage: \(languageName). Tone: \(tone.instruction)"
         let prompt = try ReplyQuality.payload(
             message: message, confirmedEarlierMessages: confirmedEarlierMessages, previous: previous
