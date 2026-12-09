@@ -117,7 +117,7 @@ private struct CaptureSetupView: View {
                 Text("For both rules, set Message Text to the incoming message content from Shortcut Input. Map Sender Name and Sender Address only when Shortcuts supplies those values.")
             }
             Section("Keyboard") {
-                Text("Open AI Reply Keyboard and choose a sender and a capture time under Recent Messages. Sender groups can include several chats, so select only the capture you intend to answer.")
+                Text("In Recent Messages, choose a sender to see captured texts and times. The same sender can appear in several chats. Tap the text you intend to answer.")
                 Text("For the document identifier experiment, open the keyboard’s ellipsis menu and start recording. Tag each sample with its test chat label.")
             }
         }

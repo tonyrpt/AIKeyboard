@@ -45,6 +45,13 @@ enum RewriteQuality {
         )
     }
 
+    static func preservesNumbers(_ result: String, from original: String) -> Bool {
+        func numbers(_ text: String) -> [String] {
+            text.split(whereSeparator: { !$0.isNumber }).map(String.init)
+        }
+        return numbers(result) == numbers(original)
+    }
+
     private static func comparisonText(_ text: String) -> String {
         text.replacingOccurrences(of: "’", with: "'")
             .replacingOccurrences(of: "“", with: "\"")

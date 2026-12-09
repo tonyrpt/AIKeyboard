@@ -719,21 +719,19 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     @objc private func clearAndRefresh() {
-        let sender = selectedSender
-        clearMessage()
-        selectedSender = sender
+        clearMessage(keepSender: true)
         refreshInbox()
-        if sender != nil { startInboxRefresh() }
+        if selectedSender != nil { startInboxRefresh() }
     }
 
-    private func clearMessage() {
+    private func clearMessage(keepSender: Bool = false) {
         invalidateWork()
         scroll.setContentOffset(.zero, animated: false)
         activeDocument = nil
         inboxRefreshTask?.cancel()
         inboxRefreshTask = nil
         displayedCaptures = nil
-        selectedSender = nil
+        if !keepSender { selectedSender = nil }
         input = nil
         confirmedContext = []
         contextCandidate = nil
@@ -823,11 +821,14 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     @objc private func changeMode() {
-        clearMessage()
+        clearMessage(keepSender: true)
         resetDraft()
         mainPanel.isHidden = modeControl.selectedSegmentIndex != 0
         draftPanel.isHidden = modeControl.selectedSegmentIndex == 0
-        if modeControl.selectedSegmentIndex == 0 { refreshInbox() }
+        if modeControl.selectedSegmentIndex == 0 {
+            refreshInbox()
+            if selectedSender != nil { startInboxRefresh() }
+        }
         if modeControl.selectedSegmentIndex == 1, #available(iOS 26.0, *) {
             Task { @MainActor [weak self] in
                 let languages = await LanguageAvailability().supportedLanguages
@@ -1009,10 +1010,13 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     @objc private func toggleDiagnostics() {
-        clearMessage()
+        clearMessage(keepSender: true)
         resetDraft()
         showDiagnostics(diagnosticsPanel.isHidden)
-        if diagnosticsPanel.isHidden { refreshInbox() }
+        if diagnosticsPanel.isHidden, modeControl.selectedSegmentIndex == 0 {
+            refreshInbox()
+            if selectedSender != nil { startInboxRefresh() }
+        }
     }
 
     private func showDiagnostics(_ visible: Bool) {

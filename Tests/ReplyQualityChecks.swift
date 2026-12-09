@@ -19,7 +19,7 @@ struct ReplyQualityChecks {
         precondition(ReplyQuality.accepts(Spanish, purposes: spanishPurposes, previous: []))
         precondition(!ReplyQuality.accepts(English, purposes: ["empathize", "empathize", "showAppreciation"], previous: []))
         precondition(!ReplyQuality.accepts(Spanish, purposes: ["acknowledge", "acknowledge", "acknowledge"], previous: []))
-        precondition(!ReplyQuality.accepts([Spanish[0], "GRACIAS POR AVISARME DEL CAMBIO AL JUEVES!", Spanish[2]],
+        precondition(!ReplyQuality.accepts([Spanish[0], Spanish[0].uppercased() + "!", Spanish[2]],
                                           purposes: spanishPurposes, previous: []))
         precondition(!ReplyQuality.accepts(English, purposes: englishPurposes, previous: [English[1]]))
         precondition(!ReplyQuality.accepts([
@@ -33,6 +33,8 @@ struct ReplyQualityChecks {
         let repaired = "I'll be there around 7. Do you want me to bring anything?"
         precondition(RewriteQuality.fixingObviousContractions(draft) == repaired)
         precondition(RewriteQuality.changed(repaired, from: draft))
+        precondition(RewriteQuality.preservesNumbers(repaired, from: draft))
+        precondition(!RewriteQuality.preservesNumbers("I'll be there around 8.", from: draft))
         precondition(!RewriteQuality.changed("  I’ll be there around 7.\nDo you want me to bring anything? ", from: repaired))
         precondition(RewriteQuality.fixingObviousContractions("I'm ill.") == "I'm ill.")
         precondition(RewriteQuality.changed("¿Nos vemos?", from: "Nos vemos?"))

@@ -226,6 +226,7 @@ enum IncomingReplyService {
         """
         let corrected = RewriteQuality.fixingObviousContractions(draft)
         let payload = try JSONEncoder().encode(["draft": corrected])
+        var rejected = false
         for attempt in 0..<2 {
             try Task.checkCancellation()
             let retry = "\nReview the exact wording for punctuation, grammar, and the requested change once more."
@@ -234,15 +235,23 @@ enum IncomingReplyService {
                 to: String(decoding: payload, as: UTF8.self), generating: RewrittenDraft.self,
                 options: GenerationOptions(maximumResponseTokens: 1_024)
             )
-            let rewritten = result.content.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rewritten = RewriteQuality.fixingObviousContractions(
+                result.content.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
             guard !rewritten.isEmpty, rewritten.utf8.count <= 8_000 else { throw ReplyError.invalidRewrite }
+            guard RewriteQuality.preservesNumbers(rewritten, from: draft) else {
+                rejected = true
+                continue
+            }
             if let language = try? detectLanguage(in: draft),
                !isPlausiblyInLanguage(rewritten, expected: language) {
                 throw ReplyError.invalidRewrite
             }
             if RewriteQuality.changed(rewritten, from: draft) { return rewritten }
         }
-        return RewriteQuality.changed(corrected, from: draft) ? corrected : nil
+        if RewriteQuality.changed(corrected, from: draft) { return corrected }
+        if rejected { throw ReplyError.invalidRewrite }
+        return nil
     }
 
     private static func isPlausiblyInLanguage(_ text: String, expected: NLLanguage) -> Bool {
