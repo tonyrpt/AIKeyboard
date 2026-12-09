@@ -322,10 +322,10 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     @objc private func refreshInbox() {
-        refreshInbox(force: true)
+        renderInbox(force: true)
     }
 
-    private func refreshInbox(force: Bool) {
+    private func renderInbox(force: Bool) {
         do {
             let messages = try CaptureInbox().recent()
             let document = textDocumentProxy.documentIdentifier
@@ -392,7 +392,7 @@ final class KeyboardViewController: UIInputViewController {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 guard let self else { return }
-                self.refreshInbox(force: false)
+                self.renderInbox(force: false)
             }
         }
     }
