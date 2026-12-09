@@ -189,11 +189,15 @@ struct CaptureInbox {
     }
 
     @MainActor
-    func applyContactNames(_ names: [String: String]) throws -> Int {
+    func applyContactNames(_ names: [String: String], checkedNumbers: Set<String>? = nil) throws -> Int {
         try writerLock.withLock {
             let records = try recent()
             var updated = records
             for index in updated.indices {
+                if let checkedNumbers {
+                    guard let number = updated[index].senderAddress.flatMap(CaptureSenderIdentity.phoneNumber),
+                          checkedNumbers.contains(number) else { continue }
+                }
                 let key = updated[index].senderAddress.flatMap(CaptureSenderIdentity.key)
                 updated[index].contactName = key.flatMap { names[$0] }.flatMap(cleanMetadata)
             }

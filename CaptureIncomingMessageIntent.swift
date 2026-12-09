@@ -41,6 +41,7 @@ struct CaptureIncomingMessageIntent: AppIntent {
     func perform() async throws -> some IntentResult {
         try CaptureInbox().capture(text: message, senderName: senderName,
                                    senderAddress: senderAddress, route: automation.route)
+        CaptureContactLookup.refreshInbox()
         return .result()
     }
 }

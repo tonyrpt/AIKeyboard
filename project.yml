@@ -43,6 +43,7 @@ targets:
       - KeyboardViewController.swift
       - FoundationModelsDiagnostic.swift
       - IncomingReplyService.swift
+      - ReplyQuality.swift
       - CaptureInbox.swift
       - CaptureInboxStorage.swift
       - CaptureStorageDiagnostics.swift

@@ -1,4 +1,5 @@
 
+import Contacts
 import SwiftUI
 import Translation
 
@@ -13,6 +14,7 @@ struct AIKeyboardApp: App {
 
 struct ContentView: View {
     @State private var keyboardTestField = ""
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -43,19 +45,26 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("AI Reply Keyboard")
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { CaptureContactLookup.refreshInbox() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .CNContactStoreDidChange)) { _ in
+                CaptureContactLookup.refreshInbox()
+            }
         }
     }
 }
 
 @MainActor
 private struct CaptureSetupView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var result = "No action run yet."
     @State private var report = CaptureStorageDiagnostics.fileReport()
     @State private var keychainResult: String?
     @State private var attempt = 0
     @State private var confirmingClear = false
     @State private var resolvingContacts = false
-    @State private var contactsStatus = "Contact names are optional. Lookups use recent captured phone numbers."
+    @State private var contactsStatus = CaptureContactLookup.permissionStatus
 
     var body: some View {
         Form {
@@ -88,8 +97,16 @@ private struct CaptureSetupView: View {
                     .font(.footnote)
             }
             Section("Sender Labels") {
-                Button("Resolve Recent Contact Names", action: resolveContacts)
-                    .disabled(resolvingContacts)
+                if CNContactStore.authorizationStatus(for: .contacts) == .notDetermined {
+                    Button("Allow Contacts Access", action: enableContacts)
+                        .disabled(resolvingContacts)
+                } else {
+                    Button("Manage Contacts Access") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                }
                 Text(contactsStatus)
                     .font(.footnote)
             }
@@ -106,6 +123,9 @@ private struct CaptureSetupView: View {
         }
         .navigationTitle("Automatic Context")
         .onAppear { report = CaptureStorageDiagnostics.fileReport() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { contactsStatus = CaptureContactLookup.permissionStatus }
+        }
         .confirmationDialog("Clear captured messages?", isPresented: $confirmingClear, titleVisibility: .visible) {
             Button("Clear Captured Messages", role: .destructive) {
                 run("Clear Captured Messages") { try $0.clear() }
@@ -114,25 +134,16 @@ private struct CaptureSetupView: View {
         }
     }
 
-    private func resolveContacts() {
+    private func enableContacts() {
         resolvingContacts = true
-        contactsStatus = "Looking up recent sender numbers…"
         Task { @MainActor in
             defer { resolvingContacts = false }
             do {
-                let inbox = CaptureInbox()
-                let numbers = Set(try inbox.recent().compactMap {
-                    $0.senderAddress.flatMap(CaptureSenderIdentity.phoneNumber)
-                })
-                guard !numbers.isEmpty else {
-                    contactsStatus = "No recent captures contain phone numbers."
-                    return
-                }
-                let names = try await CaptureContactLookup.names(for: numbers)
-                let updated = try inbox.applyContactNames(names)
-                contactsStatus = "Named \(updated) recent captures with a unique match."
+                try await CaptureContactLookup.requestPermission()
+                CaptureContactLookup.refreshInbox()
+                contactsStatus = CaptureContactLookup.permissionStatus
             } catch {
-                contactsStatus = "Contact lookup failed. \(error.localizedDescription)"
+                contactsStatus = error.localizedDescription
             }
         }
     }
@@ -189,37 +200,45 @@ private struct DiagnosticsView: View {
 @available(iOS 26.0, *)
 private struct TranslationSetupView: View {
     @State private var configuration: TranslationSession.Configuration?
-    @State private var languages = ["es"]
+    @State private var languages = ["en", "es"]
     @State private var source = "es"
-    @State private var status = "Download languages you want to translate into English."
+    @State private var target = "en"
+    @State private var status = "Download languages for incoming or outgoing translation."
     @State private var isPreparing = false
 
     var body: some View {
         Group {
-            Picker("Incoming language", selection: $source) {
+            Picker("Source language", selection: $source) {
                 ForEach(languages, id: \.self) { identifier in
                     Text(Locale.current.localizedString(forIdentifier: identifier) ?? identifier)
                         .tag(identifier)
                 }
             }
             .disabled(isPreparing)
-            Button("Prepare for English translation") {
-                isPreparing = true
-                status = "Checking languages. Approve the system download if asked."
-                let language = Locale.Language(identifier: source)
-                if var existing = configuration, existing.source == language {
-                    existing.invalidate()
-                    configuration = existing
-                } else {
-                    configuration = .init(source: language, target: Locale.Language(identifier: "en"))
+            Picker("Target language", selection: $target) {
+                ForEach(languages, id: \.self) { identifier in
+                    Text(Locale.current.localizedString(forIdentifier: identifier) ?? identifier).tag(identifier)
                 }
             }
             .disabled(isPreparing)
+            Button("Prepare translation languages") {
+                isPreparing = true
+                status = "Checking languages. Approve the system download if asked."
+                let language = Locale.Language(identifier: source)
+                let destination = Locale.Language(identifier: target)
+                if var existing = configuration, existing.source == language, existing.target == destination {
+                    existing.invalidate()
+                    configuration = existing
+                } else {
+                    configuration = .init(source: language, target: destination)
+                }
+            }
+            .disabled(isPreparing || source == target)
             .translationTask(configuration) { session in
                 do {
                     try await session.prepareTranslation()
                     status = await session.isReady
-                        ? "The selected language and English are ready on this device."
+                        ? "The selected languages are ready on this device."
                         : "Languages are still preparing. Try again after the download."
                 } catch {
                     status = "Translation setup error · \(error.localizedDescription)"
@@ -230,7 +249,7 @@ private struct TranslationSetupView: View {
         }
         .task {
             let supported = await LanguageAvailability().supportedLanguages
-            let identifiers = Set(supported.map(\.minimalIdentifier)).filter { $0 != "en" }
+            let identifiers = Set(supported.map(\.minimalIdentifier))
             if !identifiers.isEmpty {
                 languages = identifiers.sorted {
                     let first = Locale.current.localizedString(forIdentifier: $0) ?? $0
@@ -240,6 +259,7 @@ private struct TranslationSetupView: View {
                 if !languages.contains(source) {
                     source = languages[0]
                 }
+                if !languages.contains(target) { target = languages.first { $0 != source } ?? source }
             }
         }
     }
