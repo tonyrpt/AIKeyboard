@@ -49,6 +49,7 @@ targets:
       - CaptureInboxStorage.swift
       - CaptureStorageDiagnostics.swift
       - DocumentIdentityTrace.swift
+      - NativeConversationSnapshot.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.aireply.app.keyboard

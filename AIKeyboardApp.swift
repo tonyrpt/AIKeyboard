@@ -2,6 +2,7 @@
 import Contacts
 import SwiftUI
 import Translation
+import UIKit
 
 @main
 struct AIKeyboardApp: App {
@@ -36,6 +37,13 @@ struct ContentView: View {
                     TextField("Keyboard test field", text: $keyboardTestField)
                 }
 
+                if #available(iOS 18.4, *) {
+                    Section("Native Conversation Test") {
+                        ConversationTestField(thread: "A", participant: "Alex")
+                        ConversationTestField(thread: "B", participant: "Blair")
+                    }
+                }
+
                 NavigationLink("Automatic Context") {
                     CaptureSetupView()
                 }
@@ -51,6 +59,86 @@ struct ContentView: View {
             .onReceive(NotificationCenter.default.publisher(for: .CNContactStoreDidChange)) { _ in
                 CaptureContactLookup.refreshInbox()
             }
+        }
+    }
+}
+
+@available(iOS 18.4, *)
+private struct ConversationTestField: UIViewRepresentable {
+    let thread: String
+    let participant: String
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = UITextField()
+        field.placeholder = "Open keyboard for synthetic thread \(thread)"
+        field.accessibilityLabel = "Synthetic thread \(thread)"
+        field.delegate = context.coordinator
+        field.conversationContext = makeConversation(updated: false)
+        return field
+    }
+
+    func updateUIView(_ field: UITextField, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(test: self) }
+
+    private func makeConversation(updated: Bool) -> UIMessageConversationContext {
+        let ownID = "synthetic-self"
+        let peerID = "synthetic-peer-\(thread)"
+        let context = UIMessageConversationContext()
+        context.threadIdentifier = "synthetic-thread-\(thread)"
+        context.selfIdentifiers = [ownID]
+        context.responsePrimaryRecipientIdentifiers = [peerID]
+        var ownName = PersonNameComponents()
+        ownName.givenName = "Test User"
+        var peerName = PersonNameComponents()
+        peerName.givenName = participant
+        context.participantNameByIdentifier = [ownID: ownName, peerID: peerName]
+
+        let messages = [
+            ("Incoming \(thread): Are we still meeting?", false),
+            ("Outgoing \(thread): Yes, see you there.", true)
+        ] + (updated ? [("Incoming \(thread): I'll be there at 5.", false)] : [])
+        context.entries = messages.enumerated().map { index, message in
+            let entry = UIMessageConversationContext.MessageEntry()
+            entry.entryIdentifier = "\(context.threadIdentifier)-\(index)"
+            entry.senderIdentifier = message.1 ? ownID : peerID
+            entry.primaryRecipientIdentifiers = [message.1 ? peerID : ownID]
+            entry.sentDate = Date().addingTimeInterval(Double(index - messages.count) * 60)
+            entry.text = message.0
+            entry.dataKind = .text
+            return entry
+        }
+        return context
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        let test: ConversationTestField
+        private var updateTask: Task<Void, Never>?
+
+        init(test: ConversationTestField) {
+            self.test = test
+        }
+
+        func textFieldShouldBeginEditing(_ textField: UITextField) -> Bool {
+            textField.conversationContext = test.makeConversation(updated: false)
+            return true
+        }
+
+        func textFieldDidBeginEditing(_ textField: UITextField) {
+            updateTask?.cancel()
+            updateTask = Task { [weak self, weak textField] in
+                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                guard let self, let textField, textField.isFirstResponder else { return }
+                let context = self.test.makeConversation(updated: true)
+                textField.conversationContext = context
+                textField.inputDelegate?.conversationContext(context, didChange: textField)
+            }
+        }
+
+        func textFieldDidEndEditing(_ textField: UITextField) {
+            updateTask?.cancel()
+            updateTask = nil
         }
     }
 }

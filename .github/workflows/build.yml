@@ -4,7 +4,7 @@ name: Build AI Keyboard
 on:
   workflow_dispatch:
   push:
-    branches: [phase3.1-quality-and-fixes]
+    branches: [phase3.1-quality-and-fixes, native-conversation-context-spike]
 
 jobs:
   build:
@@ -12,6 +12,7 @@ jobs:
     timeout-minutes: 15
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      IPA_BASENAME: ${{ github.ref_name == 'native-conversation-context-spike' && 'AIKeyboard-NativeConversationContext' || 'AIKeyboard-Phase3.1' }}
 
     steps:
       - name: Checkout source code
@@ -36,6 +37,11 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
           xcodegen --version
           xcodegen generate
+
+      - name: Test native conversation filtering and state
+        run: |
+          swiftc -swift-version 5 NativeConversationSnapshot.swift Tests/NativeConversationChecks.swift -o "$RUNNER_TEMP/native-conversation-checks"
+          "$RUNNER_TEMP/native-conversation-checks"
 
       - name: Build for iPhone
         run: |
@@ -75,12 +81,12 @@ jobs:
               "$RUNNER_TEMP/capture-entitlements.plist" | grep -Fx group.com.aireply.app.automatic-context
           done
           mkdir -p artifact
-          zip -qry artifact/AIKeyboard-Phase3.1.ipa Payload
-          unzip -tq artifact/AIKeyboard-Phase3.1.ipa
+          zip -qry "artifact/$IPA_BASENAME.ipa" Payload
+          unzip -tq "artifact/$IPA_BASENAME.ipa"
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: AIKeyboard-Phase3.1-iPhone
-          path: artifact/AIKeyboard-Phase3.1.ipa
+          name: ${{ env.IPA_BASENAME }}-iPhone
+          path: artifact/${{ env.IPA_BASENAME }}.ipa
           if-no-files-found: error

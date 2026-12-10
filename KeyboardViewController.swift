@@ -46,6 +46,9 @@ final class KeyboardViewController: UIInputViewController {
     private let inboxPanel = UIStackView()
     private let inboxRows = UIStackView()
     private let inboxStatus = UILabel()
+    private let nativeDiagnostic = UILabel()
+    private var nativeConversation = NativeConversationState()
+    private var nativeSessionOpen = false
     private var selectedSender: CaptureSenderGroup?
     private var displayedCaptures: [CapturedMessage]?
     private var inboxRefreshTask: Task<Void, Never>?
@@ -98,7 +101,14 @@ final class KeyboardViewController: UIInputViewController {
         recordDocument(.opened)
         startTraceObservation()
         updateAccessLabel()
+        nativeSessionOpen = true
+        inspectNativeConversation()
         refreshInbox()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        inspectNativeConversation()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -118,6 +128,9 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        nativeSessionOpen = false
+        nativeConversation = NativeConversationState()
+        nativeDiagnostic.text = nil
         stopDeleting()
         inboxRefreshTask?.cancel()
         inboxRefreshTask = nil
@@ -127,13 +140,76 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: (any UITextInput)?) {
         super.textDidChange(textInput)
         observeDocument()
+        inspectNativeConversation()
         invalidateChangedDraft()
     }
 
     override func selectionDidChange(_ textInput: (any UITextInput)?) {
         super.selectionDidChange(textInput)
         observeDocument()
+        inspectNativeConversation()
         invalidateChangedDraft()
+    }
+
+    @available(iOS 18.4, *)
+    override func conversationContext(_ context: UIConversationContext?, didChange textInput: (any UITextInput)?) {
+        super.conversationContext(context, didChange: textInput)
+        guard nativeSessionOpen else { return }
+        observeDocument()
+        updateNativeConversation(context.map { snapshot(of: $0) }, fromCallback: true)
+    }
+
+    private func inspectNativeConversation() {
+        guard nativeSessionOpen else { return }
+        if #available(iOS 18.4, *) {
+            let context: UIConversationContext? = textDocumentProxy.conversationContext ?? nil
+            updateNativeConversation(context.map { snapshot(of: $0) })
+        } else {
+            nativeDiagnostic.text = "Native conversation unavailable (requires iOS 18.4)\nConversation callbacks: 0"
+        }
+    }
+
+    @available(iOS 18.4, *)
+    private func snapshot(of context: UIConversationContext) -> NativeConversationSnapshot {
+        NativeConversationSnapshot(
+            thread: context.threadIdentifier,
+            kind: context is UIMessageConversationContext ? "Message" : "Conversation",
+            entries: context.entries.map { entry in
+                let message = entry as? UIMessageConversationContext.MessageEntry
+                return .init(text: entry.text, sender: entry.senderIdentifier,
+                             isText: message.map { $0.dataKind == .text } ?? true,
+                             sentBySelf: message?.wasSentBySelf)
+            },
+            selfIdentifiers: context.selfIdentifiers,
+            recipients: context.responsePrimaryRecipientIdentifiers,
+            names: context.participantNameByIdentifier.mapValues {
+                PersonNameComponentsFormatter.localizedString(from: $0, style: .default)
+            }
+        )
+    }
+
+    private func updateNativeConversation(_ snapshot: NativeConversationSnapshot?, fromCallback: Bool = false) {
+        guard nativeSessionOpen else { return }
+        let previousThread = nativeConversation.snapshot?.thread
+        let changed = nativeConversation.update(snapshot, fromCallback: fromCallback)
+        if previousThread != nativeConversation.snapshot?.thread {
+            clearMessage()
+        }
+        let callbacks = "Conversation callbacks: \(nativeConversation.callbackCount)"
+        if let current = nativeConversation.snapshot {
+            nativeDiagnostic.text = [
+                "Native conversation available (\(current.kind))",
+                "Thread: \(current.thread)",
+                "Entries: \(current.entries.count) · Incoming texts: \(current.incoming.count)",
+                "Participants: \(current.participants.joined(separator: ", "))",
+                "Self: \(current.selfIdentifiers.sorted().joined(separator: ", "))",
+                "Reply recipients: \(current.recipients.sorted().joined(separator: ", "))",
+                callbacks
+            ].joined(separator: "\n")
+        } else {
+            nativeDiagnostic.text = "Native conversation unavailable\nThread: — · Entries: 0\n\(callbacks)"
+        }
+        if changed { refreshInbox() }
     }
 
     private func setupKeyboard() {
@@ -231,11 +307,13 @@ final class KeyboardViewController: UIInputViewController {
         let inboxHeader = UIStackView(arrangedSubviews: [inboxTitle, refresh])
         inboxHeader.alignment = .center
         configureLabel(inboxStatus, style: .footnote)
+        configureLabel(nativeDiagnostic, style: .caption1)
+        nativeDiagnostic.textColor = .secondaryLabel
         inboxStatus.textColor = .secondaryLabel
         for item in [inboxHeader, inboxStatus, inboxRows] {
             inboxPanel.addArrangedSubview(item)
         }
-        for item in [importRow, inboxPanel, messagePanel, actions, statusRow] {
+        for item in [nativeDiagnostic, inboxPanel, importRow, messagePanel, actions, statusRow] {
             mainPanel.addArrangedSubview(item)
         }
         for index in 0..<3 {
@@ -326,6 +404,19 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func renderInbox(force: Bool) {
+        if let context = nativeConversation.snapshot {
+            removeInboxRows()
+            inboxStatus.text = context.incoming.isEmpty
+                ? "No incoming texts in the native conversation."
+                : "Incoming texts from the native conversation."
+            for text in context.incoming {
+                let label = UILabel()
+                configureLabel(label, style: .subheadline)
+                label.text = text
+                inboxRows.addArrangedSubview(label)
+            }
+            return
+        }
         do {
             let messages = try CaptureInbox().recent()
             let document = textDocumentProxy.documentIdentifier
@@ -701,6 +792,8 @@ final class KeyboardViewController: UIInputViewController {
             observedDocument = document
             clearMessage()
             resetDraft()
+            nativeConversation.update(nil)
+            inspectNativeConversation()
             refreshInbox()
             recordDocument(.changed, document: document)
         }
